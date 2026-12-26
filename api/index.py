@@ -498,49 +498,12 @@ def buat_peta(gabung, kotak):
 
 
 def buat_peta_wav(fa, fb, par):
-    """Peta perubahan untuk WAV:
-    - letak: gelombang suara seluruh audio, bagian yang berubah diberi warna tua dan kotak
-    - besar: 200 sampel mulai dari sampel pertama yang berubah"""
+    """Peta perubahan untuk WAV: 200 sampel mulai dari sampel pertama yang berubah."""
     sw = par.sampwidth
     jumlah = len(fa) // sw
-    beda = (int.from_bytes(fa, "big") ^ int.from_bytes(fb, "big")).to_bytes(len(fa), "big")
-    awal = (len(beda) - len(beda.lstrip(b"\0"))) // sw
-    akhir = (len(beda.rstrip(b"\0")) - 1) // sw
-
-    def tinggi_sampel(i):
-        if sw == 1:
-            return fa[i] - 128            # WAV 8 bit tidak bertanda, titik tengahnya 128
-        return int.from_bytes(fa[i * sw:(i + 1) * sw], "little", signed=True)
-
-    lebar, tinggi = 860, 150
-    kolom = []
-    for x in range(lebar):
-        m = x * jumlah // lebar
-        n = max(m + 1, (x + 1) * jumlah // lebar)
-        nilai = [tinggi_sampel(i) for i in range(m, n, max(1, (n - m) // 60))]
-        kolom.append((min(nilai), max(nilai)))
-    puncak = max(1, max(max(abs(a), abs(b)) for a, b in kolom))
-    x0 = awal * lebar // jumlah
-    x1 = max(x0 + 2, akhir * lebar // jumlah)
-
-    letak = Image.new("RGB", (lebar, tinggi), "#FFF5F8")
-    kuas = ImageDraw.Draw(letak)
-    tengah, tinggi_maks = tinggi // 2, tinggi // 2 - 12
-    for x, (a, b) in enumerate(kolom):
-        kuas.line((x, tengah - round(b / puncak * tinggi_maks), x, tengah - round(a / puncak * tinggi_maks)),
-                  fill="#C2255C" if x0 <= x <= x1 else "#FFA8C5")
-    kuas.rectangle((max(0, x0 - 3), 2, min(lebar - 1, x1 + 3), tinggi - 3), outline="#C2255C", width=2)
-
-    potong = [any(beda[i * sw:(i + 1) * sw]) for i in range(awal, min(jumlah, awal + 200))]
-
-    def detik(i):
-        return f"{i // par.nchannels / par.framerate:.4f}".replace(".", ",")
-
-    return {"letak": ke_data_url(letak), "besar": ke_data_url(gambar_kotak(potong)), "lebar": True,
-            "alt_letak": "Gelombang suara dengan bagian yang berubah ditandai",
-            "ket_letak": f"Gelombang suara seluruh audio, dari awal (kiri) sampai akhir (kanan). Perubahan ada di dalam kotak: "
-                         f"sampel ke-{angka(awal + 1)} sampai ke-{angka(akhir + 1)} dari {angka(jumlah)} sampel "
-                         f"(detik {detik(awal)} sampai {detik(akhir)}).",
+    awal = next(i for i, (x, y) in enumerate(zip(fa, fb)) if x != y) // sw
+    potong = [fa[i * sw:(i + 1) * sw] != fb[i * sw:(i + 1) * sw] for i in range(awal, min(jumlah, awal + 200))]
+    return {"letak": None, "besar": ke_data_url(gambar_kotak(potong)), "lebar": True,
             "alt_besar": "Sampel yang berubah, diperbesar",
             "ket_besar": f"Diperbesar: {len(potong)} sampel berurutan mulai dari sampel ke-{angka(awal + 1)}, "
                          "dibaca dari kiri ke kanan. Satu kotak adalah satu sampel. "
@@ -1682,15 +1645,18 @@ HALAMAN = r'''<!DOCTYPE html>
       const p = buat("div", "peta");
       p.appendChild(buat("div", "judul-langkah", "Peta perubahan"));
       const dua = buat("div", "peta-dua" + (data.peta.lebar ? " lebar" : ""));
-      const kiri = buat("figure");
-      const img = buat("img"); img.src = data.peta.letak; img.alt = data.peta.alt_letak;
-      kiri.appendChild(img);
-      kiri.appendChild(buat("figcaption", "catatan", data.peta.ket_letak));
+      if (data.peta.letak) {
+        const kiri = buat("figure");
+        const img = buat("img"); img.src = data.peta.letak; img.alt = data.peta.alt_letak;
+        kiri.appendChild(img);
+        kiri.appendChild(buat("figcaption", "catatan", data.peta.ket_letak));
+        dua.appendChild(kiri);
+      }
       const kanan = buat("figure");
       const img2 = buat("img"); img2.src = data.peta.besar; img2.alt = data.peta.alt_besar;
       kanan.appendChild(img2);
       kanan.appendChild(buat("figcaption", "catatan", data.peta.ket_besar));
-      dua.appendChild(kiri); dua.appendChild(kanan);
+      dua.appendChild(kanan);
       p.appendChild(dua);
       h.appendChild(p);
     }
