@@ -452,6 +452,18 @@ def ke_data_url(img):
     return "data:image/png;base64," + base64.b64encode(wadah.getvalue()).decode()
 
 
+def gambar_kotak(potong):
+    """Menggambar deretan nilai sebagai kotak, 40 per baris. Warna tua = berubah."""
+    kolom, sel, jarak = 40, 14, 1
+    baris = (len(potong) + kolom - 1) // kolom
+    gambar = Image.new("RGB", (kolom * sel + jarak, baris * sel + jarak), "#FFFFFF")
+    kuas = ImageDraw.Draw(gambar)
+    for i, v in enumerate(potong):
+        x, y = (i % kolom) * sel + jarak, (i // kolom) * sel + jarak
+        kuas.rectangle((x, y, x + sel - jarak - 1, y + sel - jarak - 1), fill="#C2255C" if v else "#FFE1EA")
+    return gambar
+
+
 def buat_peta(gabung, kotak):
     """Membuat dua gambar dari topeng perubahan:
     - letak: seluruh gambar diperkecil, daerah yang berubah diberi kotak
@@ -476,16 +488,88 @@ def buat_peta(gabung, kotak):
     isi = topeng.tobytes()
     mulai = py0 * lebar + px0
     potong = isi[mulai:mulai + 200]
-    kolom, sel, jarak = 40, 14, 1
-    baris = (len(potong) + kolom - 1) // kolom
-    besar = Image.new("RGB", (kolom * sel + jarak, baris * sel + jarak), "#FFFFFF")
-    kuas = ImageDraw.Draw(besar)
-    for i, v in enumerate(potong):
-        x, y = (i % kolom) * sel + jarak, (i // kolom) * sel + jarak
-        kuas.rectangle((x, y, x + sel - jarak - 1, y + sel - jarak - 1), fill="#C2255C" if v else "#FFE1EA")
-    return {"letak": ke_data_url(letak), "besar": ke_data_url(besar),
+    return {"letak": ke_data_url(letak), "besar": ke_data_url(gambar_kotak(potong)), "lebar": False,
+            "alt_letak": "Letak piksel yang berubah pada gambar",
+            "ket_letak": "Letak perubahan pada seluruh gambar. Daerah yang berubah ditandai kotak.",
+            "alt_besar": "Piksel yang berubah, diperbesar",
             "ket_besar": f"Diperbesar: {len(potong)} piksel berurutan mulai dari piksel ke-{px0 + 1} pada baris ke-{py0 + 1}, "
-                         "dibaca dari kiri ke kanan. Satu kotak adalah satu piksel."}
+                         "dibaca dari kiri ke kanan. Satu kotak adalah satu piksel. "
+                         "Warna tua berarti berubah, warna muda berarti tetap."}
+
+
+def buat_peta_wav(fa, fb, par):
+    """Peta perubahan untuk WAV:
+    - letak: gelombang suara seluruh audio, bagian yang berubah diberi warna tua dan kotak
+    - besar: 200 sampel mulai dari sampel pertama yang berubah"""
+    sw = par.sampwidth
+    jumlah = len(fa) // sw
+    beda = (int.from_bytes(fa, "big") ^ int.from_bytes(fb, "big")).to_bytes(len(fa), "big")
+    awal = (len(beda) - len(beda.lstrip(b"\0"))) // sw
+    akhir = (len(beda.rstrip(b"\0")) - 1) // sw
+
+    def tinggi_sampel(i):
+        if sw == 1:
+            return fa[i] - 128            # WAV 8 bit tidak bertanda, titik tengahnya 128
+        return int.from_bytes(fa[i * sw:(i + 1) * sw], "little", signed=True)
+
+    lebar, tinggi = 860, 150
+    kolom = []
+    for x in range(lebar):
+        m = x * jumlah // lebar
+        n = max(m + 1, (x + 1) * jumlah // lebar)
+        nilai = [tinggi_sampel(i) for i in range(m, n, max(1, (n - m) // 60))]
+        kolom.append((min(nilai), max(nilai)))
+    puncak = max(1, max(max(abs(a), abs(b)) for a, b in kolom))
+    x0 = awal * lebar // jumlah
+    x1 = max(x0 + 2, akhir * lebar // jumlah)
+
+    letak = Image.new("RGB", (lebar, tinggi), "#FFF5F8")
+    kuas = ImageDraw.Draw(letak)
+    tengah, tinggi_maks = tinggi // 2, tinggi // 2 - 12
+    for x, (a, b) in enumerate(kolom):
+        kuas.line((x, tengah - round(b / puncak * tinggi_maks), x, tengah - round(a / puncak * tinggi_maks)),
+                  fill="#C2255C" if x0 <= x <= x1 else "#FFA8C5")
+    kuas.rectangle((max(0, x0 - 3), 2, min(lebar - 1, x1 + 3), tinggi - 3), outline="#C2255C", width=2)
+
+    potong = [any(beda[i * sw:(i + 1) * sw]) for i in range(awal, min(jumlah, awal + 200))]
+
+    def detik(i):
+        return f"{i // par.nchannels / par.framerate:.4f}".replace(".", ",")
+
+    return {"letak": ke_data_url(letak), "besar": ke_data_url(gambar_kotak(potong)), "lebar": True,
+            "alt_letak": "Gelombang suara dengan bagian yang berubah ditandai",
+            "ket_letak": f"Gelombang suara seluruh audio, dari awal (kiri) sampai akhir (kanan). Perubahan ada di dalam kotak: "
+                         f"sampel ke-{angka(awal + 1)} sampai ke-{angka(akhir + 1)} dari {angka(jumlah)} sampel "
+                         f"(detik {detik(awal)} sampai {detik(akhir)}).",
+            "alt_besar": "Sampel yang berubah, diperbesar",
+            "ket_besar": f"Diperbesar: {len(potong)} sampel berurutan mulai dari sampel ke-{angka(awal + 1)}, "
+                         "dibaca dari kiri ke kanan. Satu kotak adalah satu sampel. "
+                         "Warna tua berarti berubah, warna muda berarti tetap."}
+
+
+def buat_peta_akhir(panjang_asli, panjang_tambahan):
+    """Peta perubahan untuk metode sisip akhir berkas:
+    - letak: satu batang yang mewakili seluruh berkas, data tambahan di ujung kanan
+    - besar: byte di sekitar batas antara isi asli dan data tambahan"""
+    lebar, tinggi = 860, 60
+    sebenarnya = lebar * panjang_tambahan / (panjang_asli + panjang_tambahan)
+    ujung = max(8, round(sebenarnya))
+    letak = Image.new("RGB", (lebar, tinggi), "#FFD3E0")
+    ImageDraw.Draw(letak).rectangle((lebar - ujung, 0, lebar - 1, tinggi - 1), fill="#C2255C")
+
+    sebelum = min(40, panjang_asli)
+    sesudah = min(160, panjang_tambahan)
+    ket = ("Seluruh isi berkas, dari byte pertama (kiri) sampai byte terakhir (kanan). "
+           "Warna muda adalah isi asli yang tetap utuh, warna tua di ujung kanan adalah data tambahan.")
+    if sebenarnya < 8:
+        ket += " Bagian warna tua digambar lebih lebar dari ukuran sebenarnya supaya terlihat."
+    return {"letak": ke_data_url(letak), "besar": ke_data_url(gambar_kotak([False] * sebelum + [True] * sesudah)),
+            "lebar": True,
+            "alt_letak": "Letak data tambahan di akhir berkas",
+            "ket_letak": ket,
+            "alt_besar": "Byte di sekitar akhir berkas asli, diperbesar",
+            "ket_besar": f"Diperbesar: {sebelum} byte terakhir isi asli (warna muda), lalu {sesudah} byte "
+                         f"{'pertama ' if sesudah < panjang_tambahan else ''}data tambahan (warna tua). Satu kotak adalah satu byte."}
 
 
 def bandingkan(data_a, nama_a, data_b, nama_b):
@@ -508,6 +592,7 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
     tanda = "+" if selisih > 0 else ("−" if selisih < 0 else "")
     tambah("Ukuran berkas", ukuran_teks(len(data_a)), ukuran_teks(len(data_b)),
            f"{tanda}{ukuran_teks(abs(selisih))}" if selisih else "")
+    prop[-1]["berubah"] = selisih != 0     # pakai ukuran byte sebenarnya, bukan teks yang dibulatkan
 
     identik = data_a == data_b
     ditambah_di_akhir = (not identik) and len(data_b) > len(data_a) and data_b.startswith(data_a)
@@ -611,6 +696,8 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
             kesimpulan.append(f"Hanya {angka(rendah_beda)} dari {angka(jumlah)} sampel yang berubah.")
             if hanya_lsb and rendah_beda:
                 kesimpulan.append("Setiap sampel yang berubah hanya bergeser 1 tingkat. Ini menunjukkan bahwa yang diubah hanya bit terakhir (LSB), dan perubahan sekecil itu tidak terdengar.")
+            if fa != fb:
+                peta = buat_peta_wav(fa, fb, pa)
         else:
             kesimpulan.append("Pengaturan kedua audio berbeda, sehingga sampel tidak bisa dibandingkan satu per satu.")
 
@@ -623,6 +710,7 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
             ringkasan.append({"label": "Data yang ditambahkan", "nilai": f"{angka(len(tambahan))} byte", "ket": "di akhir berkas"})
             ringkasan.append({"label": "Posisi tambahan", "nilai": f"byte ke-{angka(len(data_a))}", "ket": "setelah byte terakhir berkas asli"})
             tambah("Penanda pesan di akhir berkas", "tidak ada", "ada" if ada_penanda else "tidak ada")
+            peta = buat_peta_akhir(len(data_a), len(tambahan))
             kesimpulan.append(f"Seluruh {angka(len(data_a))} byte isi asli tidak berubah sama sekali.")
             kesimpulan.append(f"Ada {angka(len(tambahan))} byte data yang ditambahkan setelah akhir berkas asli. Inilah tempat pesan disimpan pada metode sisip akhir berkas.")
             kesimpulan.append("Karena isi aslinya utuh, berkas tetap bisa dibuka seperti biasa. Kelemahannya, ukuran berkas bertambah, sehingga perubahan lebih mudah diketahui daripada metode LSB.")
@@ -916,6 +1004,8 @@ HALAMAN = r'''<!DOCTYPE html>
 
   .peta { margin-top: 16px; }
   .peta-dua { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .peta-dua.lebar { grid-template-columns: minmax(0, 1fr); }
+  .peta-dua.lebar img { image-rendering: auto; }
   .peta figure { margin: 0; }
   .peta img { max-width: 100%; border: 1px solid var(--garis); border-radius: 10px; display: block; image-rendering: pixelated; }
   .peta figcaption { margin-top: 6px; }
@@ -1591,15 +1681,15 @@ HALAMAN = r'''<!DOCTYPE html>
     if (data.peta) {
       const p = buat("div", "peta");
       p.appendChild(buat("div", "judul-langkah", "Peta perubahan"));
-      const dua = buat("div", "peta-dua");
+      const dua = buat("div", "peta-dua" + (data.peta.lebar ? " lebar" : ""));
       const kiri = buat("figure");
-      const img = buat("img"); img.src = data.peta.letak; img.alt = "Letak piksel yang berubah pada gambar";
+      const img = buat("img"); img.src = data.peta.letak; img.alt = data.peta.alt_letak;
       kiri.appendChild(img);
-      kiri.appendChild(buat("figcaption", "catatan", "Letak perubahan pada seluruh gambar. Daerah yang berubah ditandai kotak."));
+      kiri.appendChild(buat("figcaption", "catatan", data.peta.ket_letak));
       const kanan = buat("figure");
-      const img2 = buat("img"); img2.src = data.peta.besar; img2.alt = "Piksel yang berubah, diperbesar";
+      const img2 = buat("img"); img2.src = data.peta.besar; img2.alt = data.peta.alt_besar;
       kanan.appendChild(img2);
-      kanan.appendChild(buat("figcaption", "catatan", data.peta.ket_besar + " Warna tua berarti berubah, warna muda berarti tetap."));
+      kanan.appendChild(buat("figcaption", "catatan", data.peta.ket_besar));
       dua.appendChild(kiri); dua.appendChild(kanan);
       p.appendChild(dua);
       h.appendChild(p);

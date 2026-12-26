@@ -39,6 +39,7 @@ Atau dobel klik `run.bat`.
 2. **Baca Pesan**: pilih berkas hasil, lalu pesan ditampilkan.
 3. **Bandingkan**: pilih berkas asli dan berkas hasil, lalu lihat apa saja yang berubah
    (jenis, format, ukuran, resolusi, jumlah piksel yang berubah, PSNR, dan peta perubahan).
+   Peta perubahan tersedia untuk gambar (piksel), WAV (gelombang suara), dan berkas lain (data di akhir berkas).
 
 Setiap berkas yang dilampirkan menampilkan batang pemuatan dan pratinjau.
 Saat diproses, website menampilkan alur prosesnya tahap demi tahap.
