@@ -7,6 +7,7 @@ import json
 import math
 import os
 import wave
+import zlib
 
 app = Flask(__name__)
 
@@ -646,6 +647,24 @@ def ambil_berkas(kunci):
     return berkas.filename, berkas.read()
 
 
+def susun_dari_selisih(data_a):
+    """Menyusun ulang berkas hasil dari berkas asli + selisihnya (XOR, dikompres zlib)."""
+    _, kiriman = ambil_berkas("selisih")
+    batas = BATAS_MB * 1024 * 1024
+    try:
+        panjang = int(request.form.get("panjang_hasil", ""))
+        if not 0 < panjang <= batas or len(data_a) > batas:
+            raise ValueError
+        n = max(len(data_a), panjang)
+        selisih = zlib.decompressobj().decompress(kiriman, n + 1)
+        if len(selisih) != n:
+            raise ValueError
+    except (ValueError, TypeError, zlib.error):
+        raise ValueError("Data berkas hasil tidak lengkap. Coba bandingkan sekali lagi.")
+    a = int.from_bytes(data_a.ljust(n, b"\0"), "big")
+    return (a ^ int.from_bytes(selisih, "big")).to_bytes(n, "big")[:panjang]
+
+
 @app.route("/")
 def beranda():
     return HALAMAN.replace("__BATAS_MB__", str(BATAS_MB))
@@ -700,7 +719,10 @@ def api_baca():
 def api_bandingkan():
     try:
         nama_a, data_a = ambil_berkas("asli")
-        nama_b, data_b = ambil_berkas("hasil")
+        if nama_a is not None and "selisih" in request.files:
+            nama_b, data_b = request.form.get("nama_hasil") or "hasil", susun_dari_selisih(data_a)
+        else:
+            nama_b, data_b = ambil_berkas("hasil")
         if nama_a is None or nama_b is None:
             return jsonify({"error": "Pilih dua berkas: berkas asli dan berkas hasil."}), 400
         return jsonify(bandingkan(data_a, nama_a, data_b, nama_b))
@@ -1480,21 +1502,39 @@ HALAMAN = r'''<!DOCTYPE html>
   }
   $("btn-bersih-banding").addEventListener("click", () => { bersihkanKeluaranBanding(); pAsli.kosongkan(); pHasil.kosongkan(); });
 
+  // Selisih dua berkas (XOR per byte) yang dikompres. Berkas stego hampir sama
+  // dengan aslinya, jadi selisihnya hampir semua nol dan ukurannya sangat kecil.
+  async function buatSelisih(a, b) {
+    if (!window.CompressionStream) return null;
+    const x = new Uint8Array(await a.arrayBuffer()), y = new Uint8Array(await b.arrayBuffer());
+    const d = new Uint8Array(Math.max(x.length, y.length));
+    for (let i = 0; i < d.length; i++) d[i] = x[i] ^ y[i];   // di luar panjang berkas dihitung 0
+    return new Response(new Blob([d]).stream().pipeThrough(new CompressionStream("deflate"))).blob();
+  }
+
   $("btn-banding").addEventListener("click", async () => {
     const a = pAsli.file, b = pHasil.file; if (!a || !b) return;
     bersihkanKeluaranBanding();
     const ini = giliranBanding; const sah = () => ini === giliranBanding;
 
-    if (a.size + b.size > BATAS_MB * 1024 * 1024) {
-      aturStatus($("status-banding"), "Ukuran kedua berkas jika dijumlah " + ukuranTeks(a.size + b.size) + ", melebihi batas " + BATAS_MB + " MB untuk sekali kirim.", "galat");
-      return;
-    }
     $("btn-banding").disabled = true;
     const tunggal = mulaiAlur($("alur-banding"), "Membandingkan kedua berkas");
     tunggal.querySelector("h4").textContent = "Mengirim dan menganalisis berkas";
     tunggal.querySelector("p").textContent = "Kedua berkas sedang dibandingkan...";
     try {
-      const fd = new FormData(); fd.append("asli", a); fd.append("hasil", b);
+      const fd = new FormData(); fd.append("asli", a);
+      if (a.size + b.size <= BATAS_MB * 1024 * 1024) {
+        fd.append("hasil", b);
+      } else {
+        // Terlalu besar untuk sekali kirim: kirim berkas asli + selisihnya saja.
+        const selisih = await buatSelisih(a, b);
+        if (!sah()) return;
+        if (!selisih || a.size + selisih.size > (BATAS_MB + 0.3) * 1024 * 1024) {
+          throw new Error("Ukuran kedua berkas jika dijumlah " + ukuranTeks(a.size + b.size) + ", melebihi batas " + BATAS_MB + " MB untuk sekali kirim. Gunakan berkas yang lebih kecil.");
+        }
+        fd.append("selisih", selisih, "selisih.bin");
+        fd.append("nama_hasil", b.name); fd.append("panjang_hasil", b.size);
+      }
       const r = await fetch("/api/bandingkan", { method: "POST", body: fd });
       if (!sah()) return;
       if (!r.ok) throw new Error(await bacaGalat(r));
