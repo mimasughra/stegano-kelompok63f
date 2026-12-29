@@ -1060,6 +1060,8 @@ HALAMAN = r'''<!DOCTYPE html>
   /* ---------- alur proses ---------- */
   .alur { display: none; margin-top: 20px; border-top: 1px solid var(--garis); padding-top: 18px; }
   .alur.aktif { display: block; }
+  .alur.proses { border-top: 0; padding-top: 0; }
+  .alur.proses .teks-muat { font-size: .85em; color: var(--teks-redup); margin-top: 6px; display: flex; justify-content: space-between; }
   .alur h3 { color: var(--pink-gelap); font-size: 1.1em; margin-bottom: 12px; }
   .tahap { position: relative; padding: 0 0 16px 46px; opacity: 0; transform: translateY(6px); transition: opacity .3s, transform .3s; }
   .tahap.tampil { opacity: 1; transform: none; }
@@ -1075,10 +1077,6 @@ HALAMAN = r'''<!DOCTYPE html>
   @keyframes putar { to { transform: rotate(360deg); } }
   .tahap h4 { font-size: 1em; color: var(--teks); padding-top: 4px; }
   .tahap p { color: var(--teks-redup); font-size: .93em; margin-top: 2px; }
-  .rincian { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 14px; margin-top: 8px; background: var(--pink-pucat); border-radius: 12px; padding: 10px 12px; }
-  .rincian div { font-size: .88em; }
-  .rincian dt { color: var(--teks-redup); }
-  .rincian dd { font-weight: 700; word-break: break-word; }
 
   .gulung { overflow-x: auto; margin-top: 8px; }
   table { border-collapse: collapse; width: 100%; font-size: .9em; }
@@ -1476,55 +1474,36 @@ HALAMAN = r'''<!DOCTYPE html>
     return tunggal;
   }
 
-  function elemenTahap(nomor, data) {
-    const t = buat("div", "tahap jalan");
-    t.appendChild(buat("div", "bulat", String(nomor)));
-    t.appendChild(buat("h4", null, data.judul));
-    t.appendChild(buat("p", null, data.isi));
-
-    if (data.rincian && data.rincian.length) {
-      const dl = buat("dl", "rincian");
-      data.rincian.forEach(([k, v]) => {
-        const d = buat("div");
-        d.appendChild(buat("dt", null, k));
-        d.appendChild(buat("dd", null, v));
-        dl.appendChild(d);
-      });
-      t.appendChild(dl);
-    }
-    if (data.tabel) {
-      const g = buat("div", "gulung");
-      const tb = buat("table");
-      const kepala = buat("tr");
-      data.tabel.kepala.forEach((k) => kepala.appendChild(buat("th", null, k)));
-      const thead = buat("thead"); thead.appendChild(kepala); tb.appendChild(thead);
-      const tbody = buat("tbody");
-      data.tabel.baris.forEach((b, i) => {
-        const tr = buat("tr", (data.tabel.sorot || []).includes(i) ? "sorot" : "");
-        b.forEach((sel) => tr.appendChild(buat("td", "mono", sel)));
-        tbody.appendChild(tr);
-      });
-      tb.appendChild(tbody); g.appendChild(tb); t.appendChild(g);
-    }
-    return t;
+  // Bar loading sederhana dengan keterangan kecil di bawahnya.
+  function mulaiProses(wadah, teks) {
+    wadah.textContent = "";
+    const batang = buat("div", "batang"); const isi = buat("i"); batang.appendChild(isi);
+    batang.setAttribute("role", "progressbar"); batang.setAttribute("aria-label", "Kemajuan proses");
+    batang.setAttribute("aria-valuemin", "0"); batang.setAttribute("aria-valuemax", "100");
+    const ket = buat("div", "teks-muat");
+    const kiri = buat("span"), kanan = buat("span");
+    ket.appendChild(kiri); ket.appendChild(kanan);
+    wadah.appendChild(batang); wadah.appendChild(ket);
+    wadah.className = "alur proses aktif";
+    const atur = (persen, t) => {
+      isi.style.width = persen + "%"; batang.setAttribute("aria-valuenow", String(persen));
+      kiri.textContent = t; kanan.textContent = persen + "%";
+    };
+    atur(0, teks);
+    requestAnimationFrame(() => { if (batang.getAttribute("aria-valuenow") === "0") atur(20, teks); });
+    if (JEDA_TAHAP) wadah.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return atur;
   }
 
-  // Menampilkan tahap satu per satu, seolah proses sedang berjalan.
-  async function jalankanAlur(wadah, tunggal, langkah, giliranSah) {
-    tunggal.classList.remove("jalan"); tunggal.classList.add("selesai");
-    tunggal.querySelector(".bulat").textContent = "✓";
-    tunggal.querySelector("p").textContent = "Berkas diterima server.";
-    for (let i = 0; i < langkah.length; i++) {
+  // Menjalankan bar sampai penuh, lalu menghilangkannya. Mengembalikan false kalau dibatalkan.
+  async function selesaikanProses(wadah, atur, tahap, giliranSah) {
+    for (const [persen, teks] of tahap) {
+      atur(persen, teks);
+      await tunggu(TANPA_GERAK ? 0 : 500);
       if (!giliranSah()) return false;
-      const t = elemenTahap(i + 1, langkah[i]);
-      wadah.appendChild(t);
-      await tunggu(20);
-      t.classList.add("tampil");
-      if (JEDA_TAHAP) t.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      await tunggu(JEDA_TAHAP);
-      t.classList.remove("jalan"); t.classList.add("selesai");
     }
-    return giliranSah();
+    wadah.className = "alur"; wadah.textContent = "";
+    return true;
   }
 
   async function bacaGalat(r) {
@@ -1581,7 +1560,7 @@ HALAMAN = r'''<!DOCTYPE html>
     const ini = giliranSembunyi;
     const sah = () => ini === giliranSembunyi;
     const tombol = $("btn-sembunyi"); tombol.disabled = true;
-    const tunggal = mulaiAlur($("alur-sembunyi"), "Alur proses menyembunyikan pesan");
+    const atur = mulaiProses($("alur-sembunyi"), "Mengirim berkas...");
 
     try {
       const fd = new FormData(); fd.append("berkas", file); fd.append("pesan", pesan.value);
@@ -1596,7 +1575,8 @@ HALAMAN = r'''<!DOCTYPE html>
       const tipe = blob.type && blob.type !== "application/octet-stream" ? blob.type : file.type;
       const hasil = new File([blob], nama, { type: tipe });
 
-      if (!(await jalankanAlur($("alur-sembunyi"), tunggal, info.langkah, sah))) return;
+      const tahap = [[45, "Membaca berkas..."], [70, "Menyembunyikan pesan..."], [90, "Menyimpan berkas hasil..."], [100, "Selesai"]];
+      if (!(await selesaikanProses($("alur-sembunyi"), atur, tahap, sah))) return;
       tampilkanHasilSembunyi(file, hasil, info);
     } catch (e) {
       if (!sah()) return;
@@ -1666,14 +1646,15 @@ HALAMAN = r'''<!DOCTYPE html>
     bersihkanKeluaranBaca();
     const ini = giliranBaca; const sah = () => ini === giliranBaca;
     $("btn-baca").disabled = true;
-    const tunggal = mulaiAlur($("alur-baca"), "Alur proses membaca pesan");
+    const atur = mulaiProses($("alur-baca"), "Mengirim berkas...");
     try {
       const fd = new FormData(); fd.append("berkas", file);
       const r = await fetch("/api/baca", { method: "POST", body: fd });
       if (!sah()) return;
       if (!r.ok) throw new Error(await bacaGalat(r));
       const data = await r.json();
-      if (!(await jalankanAlur($("alur-baca"), tunggal, data.langkah, sah))) return;
+      const tahap = [[45, "Membaca berkas..."], [75, "Mencari pesan..."], [100, "Selesai"]];
+      if (!(await selesaikanProses($("alur-baca"), atur, tahap, sah))) return;
 
       const h = $("hasil-baca"); h.textContent = "";
       if (data.ditemukan) {
