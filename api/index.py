@@ -142,24 +142,11 @@ def baca_lsb(nilai):
     return cari_pesan_lsb(nilai), True
 
 
-def langkah_baca_lsb(pesan, lama):
-    if lama:
-        return langkah("Mencari penanda akhir",
-                       "Berkas ini dibuat dengan versi lama website. Pembacaan berhenti saat penanda ##### ditemukan.",
-                       [["Penanda ditemukan pada", f"byte ke-{angka(len(pesan))}"],
-                        ["Panjang pesan", f"{angka(len(pesan))} byte"]])
-    return langkah("Membaca tanda pengenal dan panjang pesan",
-                   f"{KEPALA_LSB} byte pertama berisi tanda pengenal {TANDA_LSB.decode()} dan panjang pesan. "
-                   "Program lalu mengambil byte berikutnya tepat sebanyak panjang itu.",
-                   [["Tanda pengenal", TANDA_LSB.decode()], ["Panjang pesan", f"{angka(len(pesan))} byte"]])
-
-
 def buka_gambar(data):
     """Membuka gambar supaya tampil sama seperti aslinya: diputar sesuai tag EXIF
     dan transparansinya dipertahankan. Hasilnya selalu mode RGB atau RGBA."""
     img = Image.open(io.BytesIO(data))
     info = {"bingkai": getattr(img, "n_frames", 1),
-            "diputar": img.getexif().get(0x0112, 1) not in (0, 1),
             # profil warna ikut disimpan supaya warnanya tidak bergeser
             "profil": img.info.get("icc_profile") if img.mode in ("RGB", "RGBA", "P") else None}
     img = ImageOps.exif_transpose(img)
@@ -179,6 +166,7 @@ def periksa_kapasitas(ukuran_pesan, kapasitas_bit, benda):
 
 
 def langkah(judul, isi, rincian=None, tabel=None):
+    """Satu tahap pada alur proses yang ditampilkan di halaman."""
     data = {"judul": judul, "isi": isi}
     if rincian:
         data["rincian"] = rincian
@@ -187,38 +175,31 @@ def langkah(judul, isi, rincian=None, tabel=None):
     return data
 
 
-def contoh_biner(pesan):
-    """Tabel contoh: tiga karakter pertama pesan beserta bentuk binernya."""
-    baris = []
-    for huruf in pesan[:3]:
-        kode = huruf.encode("utf-8")
-        baris.append([huruf if huruf.strip() else "(spasi)", " ".join(str(b) for b in kode),
-                      " ".join(format(b, "08b") for b in kode)])
-    return {"kepala": ["Karakter", "Kode (desimal)", "Biner"], "baris": baris}
+def huruf_pertama(isi):
+    """Huruf pertama pesan dan 8 bit pertamanya, dipakai sebagai contoh di alur proses."""
+    huruf = isi.decode("utf-8", errors="replace")[:1]
+    return "(spasi)" if huruf == " " else huruf if huruf.strip() else "(baris baru)", format(isi[0], "08b")
+
+
+def langkah_biner(pesan):
+    isi = pesan.encode("utf-8")
+    huruf, bit = huruf_pertama(isi)
+    return langkah("Mengubah pesan menjadi biner", "Setiap huruf diubah menjadi angka 0 dan 1 (bit).",
+                   [["Jumlah karakter", angka(len(pesan))], ["Huruf pertama", f"{huruf} → {bit}"]])
 
 
 # ====================== MENYEMBUNYIKAN ======================
 
 def sisipkan_bit(nilai, bits, lompat=1):
-    """Menulis rangkaian bit ke LSB nilai[0], nilai[lompat], nilai[2*lompat], ...
-    Mengembalikan (contoh 8 nilai pertama, jumlah nilai yang benar-benar berubah)."""
-    contoh = []
-    berubah = 0
+    """Menulis rangkaian bit ke LSB nilai[0], nilai[lompat], nilai[2*lompat], ..."""
     for i, bit in enumerate(bits):
         p = i * lompat
-        lama = nilai[p]
-        baru = (lama & 0b11111110) | (1 if bit == "1" else 0)
-        if baru != lama:
-            berubah += 1
-            nilai[p] = baru
-        if i < 8:
-            contoh.append([str(lama), bit, str(baru)])
-    return contoh, berubah
+        nilai[p] = (nilai[p] & 0b11111110) | (1 if bit == "1" else 0)
 
 
-def tabel_sisip(contoh, satuan):
-    return {"kepala": [f"{satuan} asli", "Bit pesan", f"{satuan} baru"], "baris": contoh,
-            "sorot": [i for i, b in enumerate(contoh) if b[0] != b[2]]}
+def tabel_sisip(satuan, lama, baru):
+    """Contoh nyata dari berkas: 8 nilai yang menyimpan huruf pertama pesan."""
+    return [[f"{satuan} asli"] + lama, ["Bit pesan"] + [v & 1 for v in baru], [f"{satuan} baru"] + baru]
 
 
 def sembunyi_lsb_gambar(data, pesan, fmt):
@@ -230,50 +211,34 @@ def sembunyi_lsb_gambar(data, pesan, fmt):
     kapasitas = len(nilai)
     periksa_kapasitas(len(isi), kapasitas, "gambar")
     bits = ke_bit(TANDA_LSB + len(isi).to_bytes(4, "big") + isi)
+    contoh = slice(KEPALA_LSB * 8, KEPALA_LSB * 8 + 8)
+    lama = list(nilai[contoh])
+    sisipkan_bit(nilai, bits)
     L = [
-        langkah("Membaca gambar",
-                "Gambar dibuka dan setiap piksel diurai menjadi tiga nilai warna: merah, hijau, dan biru.",
-                [["Format", fmt], ["Resolusi", f"{lebar} × {tinggi} piksel"],
-                 ["Jumlah nilai warna", angka(kapasitas)], ["Metode", "LSB pada nilai warna piksel"]]),
-        langkah("Mengubah pesan menjadi biner",
-                "Setiap karakter diubah menjadi kode UTF-8, lalu ditulis sebagai 8 bit.",
-                [["Jumlah karakter", angka(len(pesan))],
-                 ["Ukuran pesan", f"{angka(len(pesan.encode('utf-8')))} byte"]],
-                contoh_biner(pesan)),
-        langkah("Menambahkan tanda pengenal dan panjang pesan",
-                "Di depan pesan ditulis tanda pengenal (4 byte) dan panjang pesan (4 byte), supaya saat dibaca program tahu berapa byte yang harus diambil.",
-                [["Tanda pengenal", TANDA_LSB.decode()], ["Panjang pesan", f"{angka(len(isi))} byte"],
-                 ["Total bit yang disisipkan", angka(len(bits))]]),
+        langkah("Membaca gambar", "Gambar diurai menjadi nilai warna merah, hijau, dan biru.",
+                [["Resolusi", f"{lebar} × {tinggi} piksel"]]),
+        langkah_biner(pesan),
+        langkah("Menyisipkan pesan dengan LSB",
+                "Bit terakhir setiap nilai warna diganti dengan bit pesan. Contoh untuk huruf pertama:",
+                None, tabel_sisip("Nilai warna", lama, list(nilai[contoh]))),
+        langkah("Menyimpan gambar hasil", "Disimpan sebagai PNG supaya nilai warnanya tidak berubah dan pesan tetap utuh.",
+                [["Format hasil", "PNG"]]),
     ]
-    if info["diputar"]:
-        L[0]["rincian"].append(["Arah foto", "diputar sesuai tag EXIF"])
-    if img.mode == "RGBA":
-        L[0]["rincian"].append(["Transparansi", "dipertahankan, tidak ikut diubah"])
     if info["bingkai"] > 1:
         L[0]["peringatan"] = (f"Berkas {fmt} ini berisi {angka(info['bingkai'])} gambar (animasi atau beberapa halaman). "
                               "Hasilnya hanya gambar pertama dan tidak bergerak.")
-    L.append(langkah("Memeriksa kapasitas",
-                     "Setiap nilai warna menampung 1 bit, jadi kapasitas gambar sama dengan jumlah nilai warnanya.",
-                     [["Kapasitas", f"{angka(kapasitas)} bit"], ["Terpakai", f"{angka(len(bits))} bit"],
-                      ["Persentase terpakai", f"{len(bits) / kapasitas * 100:.3f}%".replace(".", ",")]]))
-
-    contoh, berubah = sisipkan_bit(nilai, bits)
-    L.append(langkah("Menyisipkan bit ke LSB",
-                     "Bit terakhir setiap nilai warna diganti dengan satu bit pesan. Nilai hanya berubah jika bit terakhirnya berbeda dengan bit pesan.",
-                     [["Nilai yang ditulisi", angka(len(bits))], ["Nilai yang benar-benar berubah", angka(berubah)]],
-                     tabel_sisip(contoh, "Nilai")))
-
     keluar = io.BytesIO()
     baru = Image.frombytes("RGB", (lebar, tinggi), bytes(nilai))
     if img.mode == "RGBA":
         baru.putalpha(img.getchannel("A"))
     baru.save(keluar, "PNG", icc_profile=info["profil"])
     hasil = keluar.getvalue()
-    L.append(langkah("Menyimpan sebagai PNG",
-                     "Hasil disimpan dalam format PNG karena PNG bersifat lossless: nilai piksel disimpan persis, sehingga bit pesan tidak rusak.",
-                     [["Format hasil", "PNG"], ["Ukuran asli", ukuran_teks(len(data))],
-                      ["Ukuran hasil", ukuran_teks(len(hasil))]]))
     return hasil, ".png", "image/png", "LSB pada piksel gambar", L
+
+
+def contoh_sampel(bingkai, lebar, mulai):
+    """Nilai 8 sampel berurutan mulai dari sampel ke-mulai (WAV 8 bit tidak bertanda)."""
+    return [int.from_bytes(bingkai[i * lebar:(i + 1) * lebar], "little", signed=lebar > 1) for i in range(mulai, mulai + 8)]
 
 
 def sembunyi_lsb_wav(data, pesan):
@@ -282,49 +247,29 @@ def sembunyi_lsb_wav(data, pesan):
         bingkai = bytearray(w.readframes(par.nframes))
     lebar = par.sampwidth
     jumlah_sampel = len(bingkai) // lebar
-    durasi = par.nframes / par.framerate if par.framerate else 0
 
     isi = pesan.encode("utf-8")
     periksa_kapasitas(len(isi), jumlah_sampel, "audio")
     bits = ke_bit(TANDA_LSB + len(isi).to_bytes(4, "big") + isi)
-    L = [
-        langkah("Membaca audio",
-                "Berkas WAV dibuka dan diurai menjadi sampel suara. Setiap sampel adalah satu angka yang menyatakan tinggi gelombang.",
-                [["Format", "WAV (PCM)"], ["Kanal", str(par.nchannels)], ["Sample rate", f"{angka(par.framerate)} Hz"],
-                 ["Kedalaman bit", f"{lebar * 8} bit"], ["Durasi", f"{durasi:.2f} detik".replace(".", ",")],
-                 ["Jumlah sampel", angka(jumlah_sampel)], ["Metode", "LSB pada sampel audio"]]),
-        langkah("Mengubah pesan menjadi biner",
-                "Setiap karakter diubah menjadi kode UTF-8, lalu ditulis sebagai 8 bit.",
-                [["Jumlah karakter", angka(len(pesan))],
-                 ["Ukuran pesan", f"{angka(len(pesan.encode('utf-8')))} byte"]],
-                contoh_biner(pesan)),
-        langkah("Menambahkan tanda pengenal dan panjang pesan",
-                "Di depan pesan ditulis tanda pengenal (4 byte) dan panjang pesan (4 byte), supaya saat dibaca program tahu berapa byte yang harus diambil.",
-                [["Tanda pengenal", TANDA_LSB.decode()], ["Panjang pesan", f"{angka(len(isi))} byte"],
-                 ["Total bit yang disisipkan", angka(len(bits))]]),
-    ]
-    L.append(langkah("Memeriksa kapasitas",
-                     "Setiap sampel menampung 1 bit, jadi kapasitas audio sama dengan jumlah sampelnya.",
-                     [["Kapasitas", f"{angka(jumlah_sampel)} bit"], ["Terpakai", f"{angka(len(bits))} bit"],
-                      ["Persentase terpakai", f"{len(bits) / jumlah_sampel * 100:.3f}%".replace(".", ",")]]))
-
+    lama = contoh_sampel(bingkai, lebar, KEPALA_LSB * 8)
     # pada WAV, byte pertama tiap sampel adalah byte paling rendah (little-endian)
-    contoh, berubah = sisipkan_bit(bingkai, bits, lompat=lebar)
-    L.append(langkah("Menyisipkan bit ke LSB",
-                     "Bit terakhir setiap sampel diganti dengan satu bit pesan. Perubahannya terlalu kecil untuk terdengar.",
-                     [["Sampel yang ditulisi", angka(len(bits))], ["Sampel yang benar-benar berubah", angka(berubah)]],
-                     tabel_sisip(contoh, "Byte rendah sampel")))
+    sisipkan_bit(bingkai, bits, lompat=lebar)
 
     keluar = io.BytesIO()
     with wave.open(keluar, "wb") as w:
         w.setparams(par)
         w.writeframes(bytes(bingkai))
-    hasil = keluar.getvalue()
-    L.append(langkah("Menyimpan sebagai WAV",
-                     "Hasil disimpan sebagai WAV tanpa kompresi, sehingga nilai sampel tidak berubah lagi dan bit pesan tetap utuh.",
-                     [["Format hasil", "WAV"], ["Ukuran asli", ukuran_teks(len(data))],
-                      ["Ukuran hasil", ukuran_teks(len(hasil))]]))
-    return hasil, ".wav", "audio/wav", "LSB pada sampel audio", L
+    L = [
+        langkah("Membaca audio", "Audio diurai menjadi sampel, yaitu angka yang menyatakan tinggi gelombang suara.",
+                [["Jumlah sampel", angka(jumlah_sampel)]]),
+        langkah_biner(pesan),
+        langkah("Menyisipkan pesan dengan LSB",
+                "Bit terakhir setiap sampel diganti dengan bit pesan. Contoh untuk huruf pertama:",
+                None, tabel_sisip("Nilai sampel", lama, contoh_sampel(bingkai, lebar, KEPALA_LSB * 8))),
+        langkah("Menyimpan audio hasil", "Disimpan sebagai WAV tanpa kompresi supaya pesan tetap utuh.",
+                [["Format hasil", "WAV"]]),
+    ]
+    return keluar.getvalue(), ".wav", "audio/wav", "LSB pada sampel audio", L
 
 
 def letak_komentar_zip(data):
@@ -351,36 +296,19 @@ def tempel_di_akhir(data, muatan):
     return data[:letak] + panjang.to_bytes(2, "little") + data[letak + 2:] + muatan
 
 
-def sembunyi_akhir_berkas(data, pesan, nama, kategori, fmt, alasan):
+def sembunyi_akhir_berkas(data, pesan, nama, fmt):
     isi = pesan.encode("utf-8")
-    muatan = EOF_AWAL + isi + EOF_AKHIR + str(len(isi)).zfill(EOF_ANGKA).encode()
-    hasil = tempel_di_akhir(data, muatan)
-    diubah = sum(x != y for x, y in zip(data[-65557:], hasil[max(0, len(data) - 65557):len(data)]))
-    eks = os.path.splitext(nama)[1] or ""
+    hasil = tempel_di_akhir(data, EOF_AWAL + isi + EOF_AKHIR + str(len(isi)).zfill(EOF_ANGKA).encode())
     L = [
-        langkah("Membaca berkas",
-                alasan,
-                [["Jenis", NAMA_KATEGORI[kategori]], ["Format", fmt], ["Ukuran", ukuran_teks(len(data))],
-                 ["Metode", "Sisip di akhir berkas (EOF)"]]),
-        langkah("Mengubah pesan menjadi byte",
-                "Setiap karakter diubah menjadi kode UTF-8.",
-                [["Jumlah karakter", angka(len(pesan))], ["Ukuran pesan", f"{angka(len(isi))} byte"]],
-                contoh_biner(pesan)),
-        langkah("Membungkus pesan dengan penanda",
-                "Pesan diapit penanda awal dan penanda akhir, lalu panjang pesan ditulis paling belakang, supaya program bisa menemukannya kembali dengan tepat.",
-                [["Penanda awal", EOF_AWAL.decode()], ["Penanda akhir", EOF_AKHIR.decode()],
-                 ["Panjang pesan", f"{angka(len(isi))} byte"],
-                 ["Total data yang ditambahkan", f"{angka(len(muatan))} byte"]]),
-        langkah("Menempelkan di akhir berkas",
-                "Data ditulis setelah byte terakhir berkas asli. Aplikasi pemutar atau pembuka berkas berhenti membaca di akhir data aslinya, jadi tambahan ini diabaikan dan berkas tetap bisa dibuka normal.",
-                [["Posisi mulai", f"byte ke-{angka(len(data))}"], ["Isi asli yang diubah",
-                                                                    f"{diubah} byte (catatan panjang komentar ZIP)" if diubah else "0 byte"]]),
-        langkah("Menyimpan hasil",
-                "Berkas disimpan dengan format yang sama dengan aslinya.",
-                [["Format hasil", fmt], ["Ukuran asli", ukuran_teks(len(data))],
-                 ["Ukuran hasil", ukuran_teks(len(hasil))]]),
+        langkah("Membaca berkas", "Isi berkas dibaca tanpa diubah.",
+                [["Format", fmt], ["Ukuran", ukuran_teks(len(data))]]),
+        langkah_biner(pesan),
+        langkah("Menempelkan pesan di akhir berkas",
+                "Pesan diberi penanda, lalu ditempel setelah akhir berkas asli, sehingga berkas tetap bisa dibuka.",
+                [["Data ditambahkan", f"{angka(len(hasil) - len(data))} byte"]]),
+        langkah("Menyimpan berkas hasil", "Disimpan dengan format yang sama dengan aslinya.", [["Format hasil", fmt]]),
     ]
-    return hasil, eks, "application/octet-stream", "Sisip di akhir berkas (EOF)", L
+    return hasil, os.path.splitext(nama)[1], "application/octet-stream", "Sisip di akhir berkas (EOF)", L
 
 
 def sembunyikan(data, nama, pesan):
@@ -398,28 +326,24 @@ def sembunyikan(data, nama, pesan):
         except ValueError:
             raise
         except Exception:
-            hasil = sembunyi_akhir_berkas(
-                data, pesan, nama, "audio", fmt,
-                "Berkas WAV ini tidak memakai format PCM biasa, sehingga sampelnya tidak bisa diubah langsung. Pesan disisipkan di akhir berkas.")
+            # WAV yang tidak memakai format PCM biasa: sampelnya tidak bisa diubah langsung
+            hasil = sembunyi_akhir_berkas(data, pesan, nama, fmt)
     else:
-        alasan = {
-            "audio": f"Audio {fmt} menyimpan suara dalam bentuk terkompresi. Jika bit-nya diubah, suaranya rusak, sehingga pesan disisipkan di akhir berkas.",
-            "video": f"Video {fmt} menyimpan gambar dalam bentuk terkompresi. Jika bit-nya diubah, videonya rusak, sehingga pesan disisipkan di akhir berkas.",
-            "file": "Isi berkas ini punya struktur yang tidak boleh diubah, sehingga pesan disisipkan di akhir berkas.",
-        }[kategori]
-        hasil = sembunyi_akhir_berkas(data, pesan, nama, kategori, fmt, alasan)
+        hasil = sembunyi_akhir_berkas(data, pesan, nama, fmt)
     return (kategori,) + hasil
 
 
 # ====================== MEMBACA ======================
 
-def tabel_baca(nilai_awal, satuan):
-    """Tabel contoh: 8 nilai pertama, LSB-nya, dan karakter yang terbentuk."""
-    bit = [str(v & 1) for v in nilai_awal[:8]]
-    kode = int("".join(bit), 2) if len(bit) == 8 else 0
-    huruf = chr(kode) if 32 <= kode < 127 else "(bukan huruf biasa)"
-    return {"kepala": [satuan, "Bit terakhir"], "baris": [[str(v), b] for v, b in zip(nilai_awal[:8], bit)]}, \
-        "".join(bit), kode, huruf
+def langkah_ekstraksi(isi, nilai, satuan):
+    """Tahap mengambil bit dan menyusunnya kembali. nilai: 8 nilai yang menyimpan huruf pertama."""
+    huruf, bit = huruf_pertama(isi)
+    return [
+        langkah("Mengambil bit terakhir (LSB)", f"Bit terakhir setiap {satuan.lower()} diambil. Contoh untuk huruf pertama:",
+                None, [[satuan] + nilai, ["Bit terakhir"] + [v & 1 for v in nilai]]),
+        langkah("Menyusun bit menjadi huruf", "Setiap 8 bit digabung dan diubah kembali menjadi huruf.",
+                [["Huruf pertama", f"{bit} → {huruf}"]]),
+    ]
 
 
 def baca_akhir_berkas(data):
@@ -454,21 +378,13 @@ def baca(data, nama):
             nilai = img.convert("RGB").tobytes()
         except Exception:
             raise ValueError("Gambar tidak bisa dibuka. Pastikan berkasnya tidak rusak.")
-        L.append(langkah("Membaca gambar",
-                         "Gambar dibuka dan diurai menjadi nilai warna merah, hijau, dan biru.",
-                         [["Format", fmt], ["Resolusi", f"{lebar} × {tinggi} piksel"],
-                          ["Jumlah nilai warna", angka(len(nilai))]]))
-        tabel, bit, kode, huruf = tabel_baca(nilai, "Nilai warna")
-        L.append(langkah("Mengambil bit terakhir (LSB)",
-                         "Bit terakhir dari setiap nilai warna dikumpulkan secara berurutan.", None, tabel))
-        L.append(langkah("Menggabungkan per 8 bit",
-                         "Setiap 8 bit digabung menjadi 1 byte, lalu diubah kembali menjadi karakter.",
-                         [["8 bit pertama", bit], ["Nilai desimal", str(kode)], ["Karakter", huruf]]))
-        mentah, lama = baca_lsb(nilai)
-        if mentah is not None:
-            pesan = mentah
+        L.append(langkah("Membaca gambar", "Gambar diurai menjadi nilai warna merah, hijau, dan biru.",
+                         [["Resolusi", f"{lebar} × {tinggi} piksel"]]))
+        pesan, lama = baca_lsb(nilai)
+        if pesan:
+            mulai = 0 if lama else KEPALA_LSB * 8
             metode = "LSB pada piksel gambar"
-            L.append(langkah_baca_lsb(mentah, lama))
+            L += langkah_ekstraksi(pesan, list(nilai[mulai:mulai + 8]), "Nilai warna")
 
     elif kategori == "audio-wav":
         try:
@@ -476,52 +392,37 @@ def baca(data, nama):
                 par = w.getparams()
                 bingkai = w.readframes(par.nframes)
             rendah = bingkai[0::par.sampwidth]
-            L.append(langkah("Membaca audio",
-                             "Berkas WAV dibuka dan diurai menjadi sampel suara.",
-                             [["Format", "WAV (PCM)"], ["Kanal", str(par.nchannels)],
-                              ["Sample rate", f"{angka(par.framerate)} Hz"], ["Jumlah sampel", angka(len(rendah))]]))
-            tabel, bit, kode, huruf = tabel_baca(rendah, "Byte rendah sampel")
-            L.append(langkah("Mengambil bit terakhir (LSB)",
-                             "Bit terakhir dari setiap sampel dikumpulkan secara berurutan.", None, tabel))
-            L.append(langkah("Menggabungkan per 8 bit",
-                             "Setiap 8 bit digabung menjadi 1 byte, lalu diubah kembali menjadi karakter.",
-                             [["8 bit pertama", bit], ["Nilai desimal", str(kode)], ["Karakter", huruf]]))
-            mentah, lama = baca_lsb(rendah)
-            if mentah is not None:
-                pesan = mentah
+            pesan, lama = baca_lsb(rendah)
+            if pesan:
+                mulai = 0 if lama else KEPALA_LSB * 8
                 metode = "LSB pada sampel audio"
-                L.append(langkah_baca_lsb(mentah, lama))
+                L.append(langkah("Membaca audio", "Audio diurai menjadi sampel, yaitu angka yang menyatakan tinggi gelombang suara.",
+                                 [["Jumlah sampel", angka(len(rendah))]]))
+                L += langkah_ekstraksi(pesan, contoh_sampel(bingkai, par.sampwidth, mulai), "Nilai sampel")
         except (wave.Error, EOFError):
-            L.append(langkah("Membaca audio",
-                             "Berkas WAV ini tidak memakai format PCM biasa, sehingga pencarian dilakukan di akhir berkas.",
+            pass
+
+    if not pesan:
+        if not L:
+            L.append(langkah("Membaca berkas", "Isi berkas dibaca tanpa diubah.",
                              [["Format", fmt], ["Ukuran", ukuran_teks(len(data))]]))
-    else:
-        L.append(langkah("Membaca berkas",
-                         "Berkas jenis ini tidak memakai metode LSB, sehingga pesan dicari di akhir berkas.",
-                         [["Jenis", NAMA_KATEGORI[kategori]], ["Format", fmt], ["Ukuran", ukuran_teks(len(data))]]))
-
-    if pesan is None:
         temuan = baca_akhir_berkas(data)
-        L.append(langkah("Mencari penanda di akhir berkas",
-                         f"Program mencari penanda {EOF_AWAL.decode()} dan {EOF_AKHIR.decode()} dari bagian belakang berkas.",
-                         [["Penanda", "ditemukan" if temuan else "tidak ditemukan"]]))
         if temuan:
-            awal, isi = temuan
-            pesan = isi
+            pesan = temuan[1]
             metode = "Sisip di akhir berkas (EOF)"
-            L.append(langkah("Mengambil isi di antara dua penanda",
-                             "Byte di antara penanda awal dan penanda akhir diubah kembali menjadi karakter.",
-                             [["Posisi penanda awal", f"byte ke-{angka(awal)}"],
-                              ["Panjang pesan", f"{angka(len(isi))} byte"]]))
+            L.append(langkah("Mencari penanda pesan", "Program mencari penanda pesan di akhir berkas.", [["Penanda", "ditemukan"]]))
+            if pesan:
+                huruf, bit = huruf_pertama(pesan)
+                L.append(langkah("Mengubah bit menjadi huruf", "Data di antara penanda diubah kembali menjadi huruf.",
+                                 [["Huruf pertama", f"{bit} → {huruf}"]]))
 
-    if pesan is None:
-        L.append(langkah("Hasil", "Tidak ada penanda pesan di berkas ini, jadi berkas ini tidak berisi pesan tersembunyi.", None))
+    if not pesan:
+        L.append(langkah("Mencari pesan", "Program memeriksa apakah ada pesan di dalam berkas ini.", [["Hasil", "tidak ditemukan"]]))
         return {"ditemukan": False, "langkah": L, "jenis": NAMA_KATEGORI[kategori], "format": fmt}
 
     teks = pesan.decode("utf-8", errors="replace")
-    L.append(langkah("Pesan berhasil dibaca",
-                     "Rangkaian byte diubah kembali menjadi teks dengan aturan UTF-8.",
-                     [["Jumlah karakter", angka(len(teks))], ["Metode yang dipakai", metode]]))
+    L.append(langkah("Menampilkan pesan", "Semua huruf digabung menjadi pesan yang utuh.",
+                     [["Jumlah karakter", angka(len(teks))]]))
     return {"ditemukan": True, "pesan": teks, "metode": metode, "langkah": L,
             "jenis": NAMA_KATEGORI[kategori], "format": fmt}
 
@@ -1087,8 +988,17 @@ HALAMAN = r'''<!DOCTYPE html>
   table { border-collapse: collapse; width: 100%; font-size: .9em; }
   th, td { border: 1px solid var(--garis); padding: 6px 10px; text-align: left; }
   th { background: var(--pink-muda); color: var(--pink-gelap); }
-  td.mono, .mono { font-family: Consolas, 'Courier New', monospace; }
-  tr.sorot td { background: var(--pink-tombol); color: var(--putih); font-weight: 700; }
+  .tahap-kepala { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .tahap-status { font-size: .82em; font-weight: 700; color: var(--teks-redup); white-space: nowrap; }
+  .tahap.selesai .tahap-status { color: var(--hijau); }
+  .tahap .batang { margin-top: 8px; height: 8px; }
+  .tahap-detail { display: none; margin-top: 10px; }
+  .tahap.selesai .tahap-detail { display: block; }
+  .tahap-detail .cip { display: inline-block; font-size: .88em; margin: 0 8px 6px 0; }
+  .tabel-bit { width: auto; }
+  .tabel-bit th { white-space: nowrap; }
+  .tabel-bit td { text-align: center; min-width: 46px; }
+  .tabel-bit td.sorot { background: var(--pink-tombol); color: var(--putih); font-weight: 700; }
 
   /* ---------- hasil ---------- */
   .hasil { display: none; margin-top: 20px; border-top: 1px solid var(--garis); padding-top: 18px; }
@@ -1136,6 +1046,8 @@ HALAMAN = r'''<!DOCTYPE html>
     .kartu { padding: 18px; }
     header h1 { font-size: 1.7em; }
     .tab-baris { flex-wrap: nowrap; gap: 6px; }
+    .tabel-bit { font-size: .78em; }
+    .tabel-bit th, .tabel-bit td { padding: 5px 6px; min-width: 0; }
     .tab { flex: 1 1 0; min-width: 0; padding: 8px 4px; font-size: .84em; line-height: 1.25; border-radius: 16px; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -1254,7 +1166,7 @@ HALAMAN = r'''<!DOCTYPE html>
 
   const BATAS_MB = __BATAS_MB__;
   const TANPA_GERAK = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const JEDA_TAHAP = TANPA_GERAK ? 0 : 650;
+  const JEDA_TAHAP = TANPA_GERAK ? 0 : 1000;
 
   // ---------- alat bantu ----------
   const $ = (id) => document.getElementById(id);
@@ -1526,31 +1438,67 @@ HALAMAN = r'''<!DOCTYPE html>
   function mulaiProses(wadah, teks) {
     wadah.textContent = "";
     const batang = buat("div", "batang"); const isi = buat("i"); batang.appendChild(isi);
-    batang.setAttribute("role", "progressbar"); batang.setAttribute("aria-label", "Kemajuan proses");
-    batang.setAttribute("aria-valuemin", "0"); batang.setAttribute("aria-valuemax", "100");
     const ket = buat("div", "teks-muat");
-    const kiri = buat("span"), kanan = buat("span");
-    ket.appendChild(kiri); ket.appendChild(kanan);
+    const kiri = buat("span"); ket.appendChild(kiri);
     wadah.appendChild(batang); wadah.appendChild(ket);
     wadah.className = "alur proses aktif";
-    const atur = (persen, t) => {
-      isi.style.width = persen + "%"; batang.setAttribute("aria-valuenow", String(persen));
-      kiri.textContent = t; kanan.textContent = persen + "%";
-    };
-    atur(0, teks);
-    requestAnimationFrame(() => { if (batang.getAttribute("aria-valuenow") === "0") atur(20, teks); });
+    kiri.textContent = teks;
+    requestAnimationFrame(() => { isi.style.width = "60%"; });
     if (JEDA_TAHAP) wadah.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    return atur;
   }
 
-  // Menjalankan bar sampai penuh, lalu menghilangkannya. Mengembalikan false kalau dibatalkan.
-  async function selesaikanProses(wadah, atur, tahap, giliranSah) {
-    for (const [persen, teks] of tahap) {
-      atur(persen, teks);
-      await tunggu(TANPA_GERAK ? 0 : 500);
+  // Satu tahap pada alur proses: nomor, judul, penjelasan, bar loading, lalu contohnya.
+  function elemenTahap(nomor, data) {
+    const t = buat("div", "tahap jalan tampil");
+    t.appendChild(buat("div", "bulat", String(nomor)));
+    const kepala = buat("div", "tahap-kepala");
+    kepala.appendChild(buat("h4", null, data.judul));
+    const ket = buat("span", "tahap-status", "Diproses..."); kepala.appendChild(ket);
+    t.appendChild(kepala);
+    t.appendChild(buat("p", null, data.isi));
+    const batang = buat("div", "batang"); const isi = buat("i"); batang.appendChild(isi); t.appendChild(batang);
+
+    const detail = buat("div", "tahap-detail");
+    (data.rincian || []).forEach(([k, v]) => {
+      const c = buat("span", "cip"); c.appendChild(buat("b", null, k + ": ")); c.appendChild(document.createTextNode(v));
+      detail.appendChild(c);
+    });
+    if (data.tabel) {
+      const g = buat("div", "gulung"); const tb = buat("table", "tabel-bit");
+      data.tabel.forEach((baris, b) => {
+        const tr = buat("tr");
+        baris.forEach((v, i) => {
+          if (i === 0) { tr.appendChild(buat("th", null, v)); return; }
+          // pada tabel penyisipan, nilai baru yang berbeda dari aslinya diberi warna
+          tr.appendChild(buat("td", b === 2 && v !== data.tabel[0][i] ? "sorot" : null, String(v)));
+        });
+        tb.appendChild(tr);
+      });
+      g.appendChild(tb); detail.appendChild(g);
+    }
+    t.appendChild(detail);
+    return {
+      el: t,
+      mulai: () => { isi.style.transition = "width " + JEDA_TAHAP + "ms linear"; void isi.offsetWidth; isi.style.width = "100%"; },
+      selesai: () => { isi.style.transition = "none"; t.classList.remove("jalan"); t.classList.add("selesai"); ket.textContent = "Selesai"; },
+    };
+  }
+
+  // Menampilkan tahap satu per satu. Tahap yang sudah selesai tetap terlihat.
+  async function jalankanAlur(wadah, judul, langkah, giliranSah) {
+    wadah.textContent = ""; wadah.className = "alur aktif";
+    wadah.appendChild(buat("h3", null, judul));
+    for (let i = 0; i < langkah.length; i++) {
+      const t = elemenTahap(i + 1, langkah[i]);
+      wadah.appendChild(t.el);
+      if (JEDA_TAHAP) t.el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      t.mulai();
+      await tunggu(JEDA_TAHAP);
+      if (!giliranSah()) return false;
+      t.selesai();
+      if (JEDA_TAHAP) { t.el.scrollIntoView({ block: "nearest", behavior: "smooth" }); await tunggu(350); }
       if (!giliranSah()) return false;
     }
-    wadah.className = "alur"; wadah.textContent = "";
     return true;
   }
 
@@ -1608,7 +1556,7 @@ HALAMAN = r'''<!DOCTYPE html>
     const ini = giliranSembunyi;
     const sah = () => ini === giliranSembunyi;
     const tombol = $("btn-sembunyi"); tombol.disabled = true;
-    const atur = mulaiProses($("alur-sembunyi"), "Mengirim berkas...");
+    mulaiProses($("alur-sembunyi"), "Mengirim berkas...");
 
     try {
       const fd = new FormData(); fd.append("berkas", file); fd.append("pesan", pesan.value);
@@ -1623,8 +1571,7 @@ HALAMAN = r'''<!DOCTYPE html>
       const tipe = blob.type && blob.type !== "application/octet-stream" ? blob.type : file.type;
       const hasil = new File([blob], nama, { type: tipe });
 
-      const tahap = [[45, "Membaca berkas..."], [70, "Menyembunyikan pesan..."], [90, "Menyimpan berkas hasil..."], [100, "Selesai"]];
-      if (!(await selesaikanProses($("alur-sembunyi"), atur, tahap, sah))) return;
+      if (!(await jalankanAlur($("alur-sembunyi"), "Alur penyisipan pesan", info.langkah, sah))) return;
       tampilkanHasilSembunyi(file, hasil, info);
     } catch (e) {
       if (!sah()) return;
@@ -1694,15 +1641,14 @@ HALAMAN = r'''<!DOCTYPE html>
     bersihkanKeluaranBaca();
     const ini = giliranBaca; const sah = () => ini === giliranBaca;
     $("btn-baca").disabled = true;
-    const atur = mulaiProses($("alur-baca"), "Mengirim berkas...");
+    mulaiProses($("alur-baca"), "Mengirim berkas...");
     try {
       const fd = new FormData(); fd.append("berkas", file);
       const r = await fetch("/api/baca", { method: "POST", body: fd });
       if (!sah()) return;
       if (!r.ok) throw new Error(await bacaGalat(r));
       const data = await r.json();
-      const tahap = [[45, "Membaca berkas..."], [75, "Mencari pesan..."], [100, "Selesai"]];
-      if (!(await selesaikanProses($("alur-baca"), atur, tahap, sah))) return;
+      if (!(await jalankanAlur($("alur-baca"), "Alur ekstraksi pesan", data.langkah, sah))) return;
 
       const h = $("hasil-baca"); h.textContent = "";
       if (data.ditemukan) {

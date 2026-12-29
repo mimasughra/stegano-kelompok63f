@@ -42,7 +42,7 @@ Atau dobel klik `run.bat`.
    Peta perubahan tersedia untuk gambar (piksel), WAV (sampel suara), dan berkas lain (data di akhir berkas).
 
 Setiap berkas yang dilampirkan menampilkan batang pemuatan dan pratinjau.
-Saat menyembunyikan dan membaca pesan, website menampilkan bar loading dengan keterangan singkat.
+Saat menyembunyikan dan membaca pesan, website menampilkan alur penyisipan dan alur ekstraksi, tahap demi tahap dengan bar loading.
 
 ## Metode per jenis berkas
 
