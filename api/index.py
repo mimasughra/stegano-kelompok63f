@@ -17,9 +17,12 @@ DI_VERCEL = bool(os.environ.get("VERCEL"))
 BATAS_MB = 4 if DI_VERCEL else 50
 app.config["MAX_CONTENT_LENGTH"] = (BATAS_MB + 1) * 1024 * 1024
 
-TANDA_AKHIR = b"#####"            # penanda akhir pesan untuk metode LSB
+TANDA_LSB = b"STG6"               # tanda pengenal di depan pesan untuk metode LSB, diikuti panjang pesan (4 byte)
+KEPALA_LSB = len(TANDA_LSB) + 4   # ukuran tanda pengenal + panjang pesan, dalam byte
+TANDA_AKHIR = b"#####"            # penanda akhir format lama, hanya dipakai untuk membaca berkas hasil versi lama
 EOF_AWAL = b"<<STEGO-K6>>"        # penanda awal pesan untuk metode sisip akhir berkas
 EOF_AKHIR = b"<<AKHIR-K6>>"       # penanda akhir pesan untuk metode sisip akhir berkas
+EOF_ANGKA = 10                    # setelah penanda akhir ditulis panjang pesan, 10 digit
 
 
 # ====================== ALAT BANTU ======================
@@ -127,6 +130,54 @@ def cari_pesan_lsb(nilai):
     return None
 
 
+def baca_lsb(nilai):
+    """Membaca pesan dari LSB. Mengembalikan (bytes pesan atau None, apakah format lama)."""
+    kepala = kemas_lsb(nilai[:KEPALA_LSB * 8])
+    if len(kepala) == KEPALA_LSB and kepala.startswith(TANDA_LSB):
+        panjang = int.from_bytes(kepala[len(TANDA_LSB):], "big")
+        mulai, akhir = KEPALA_LSB * 8, (KEPALA_LSB + panjang) * 8
+        if 0 < panjang and akhir <= len(nilai):
+            blok = 8 * 262144
+            return b"".join(kemas_lsb(nilai[i:min(i + blok, akhir)]) for i in range(mulai, akhir, blok)), False
+    return cari_pesan_lsb(nilai), True
+
+
+def langkah_baca_lsb(pesan, lama):
+    if lama:
+        return langkah("Mencari penanda akhir",
+                       "Berkas ini dibuat dengan versi lama website. Pembacaan berhenti saat penanda ##### ditemukan.",
+                       [["Penanda ditemukan pada", f"byte ke-{angka(len(pesan))}"],
+                        ["Panjang pesan", f"{angka(len(pesan))} byte"]])
+    return langkah("Membaca tanda pengenal dan panjang pesan",
+                   f"{KEPALA_LSB} byte pertama berisi tanda pengenal {TANDA_LSB.decode()} dan panjang pesan. "
+                   "Program lalu mengambil byte berikutnya tepat sebanyak panjang itu.",
+                   [["Tanda pengenal", TANDA_LSB.decode()], ["Panjang pesan", f"{angka(len(pesan))} byte"]])
+
+
+def buka_gambar(data):
+    """Membuka gambar supaya tampil sama seperti aslinya: diputar sesuai tag EXIF
+    dan transparansinya dipertahankan. Hasilnya selalu mode RGB atau RGBA."""
+    img = Image.open(io.BytesIO(data))
+    info = {"mode": img.mode, "format": img.format, "bingkai": getattr(img, "n_frames", 1),
+            "diputar": img.getexif().get(0x0112, 1) not in (0, 1),
+            # profil warna ikut disimpan supaya warnanya tidak bergeser
+            "profil": img.info.get("icc_profile") if img.mode in ("RGB", "RGBA", "P") else None}
+    img = ImageOps.exif_transpose(img)
+    if img.mode.startswith("I;16"):       # abu-abu 16 bit diperkecil ke 8 bit
+        img = img.convert("I").point(lambda v: v * (1 / 257)).convert("L")
+    transparan = img.mode in ("RGBA", "LA", "PA", "RGBa", "La") or "transparency" in img.info
+    return img.convert("RGBA" if transparan else "RGB"), info
+
+
+def periksa_kapasitas(ukuran_pesan, kapasitas_bit, benda):
+    muat = kapasitas_bit // 8 - KEPALA_LSB
+    if muat < 1:
+        raise ValueError(f"{benda.capitalize()} ini terlalu kecil untuk menyimpan pesan. Gunakan {benda} yang lebih besar.")
+    if ukuran_pesan > muat:
+        raise ValueError(f"Pesan terlalu panjang untuk {benda} ini. Kapasitas {benda} {angka(muat)} byte, "
+                         f"sedangkan pesan {angka(ukuran_pesan)} byte.")
+
+
 def langkah(judul, isi, rincian=None, tabel=None):
     data = {"judul": judul, "isi": isi}
     if rincian:
@@ -171,32 +222,36 @@ def tabel_sisip(contoh, satuan):
 
 
 def sembunyi_lsb_gambar(data, pesan, fmt):
-    img = Image.open(io.BytesIO(data))
+    img, info = buka_gambar(data)
     lebar, tinggi = img.size
-    mode_asli = img.mode
-    rgb = img.convert("RGB")
-    nilai = bytearray(rgb.tobytes())
+    nilai = bytearray(img.convert("RGB").tobytes())      # pesan hanya disisipkan di merah, hijau, biru
 
-    muatan = pesan.encode("utf-8") + TANDA_AKHIR
-    bits = ke_bit(muatan)
+    isi = pesan.encode("utf-8")
     kapasitas = len(nilai)
+    periksa_kapasitas(len(isi), kapasitas, "gambar")
+    bits = ke_bit(TANDA_LSB + len(isi).to_bytes(4, "big") + isi)
     L = [
         langkah("Membaca gambar",
                 "Gambar dibuka dan setiap piksel diurai menjadi tiga nilai warna: merah, hijau, dan biru.",
-                [["Format", fmt], ["Resolusi", f"{lebar} × {tinggi} piksel"], ["Mode warna", mode_asli],
+                [["Format", fmt], ["Resolusi", f"{lebar} × {tinggi} piksel"], ["Mode warna", info["mode"]],
                  ["Jumlah nilai warna", angka(kapasitas)], ["Metode", "LSB pada nilai warna piksel"]]),
         langkah("Mengubah pesan menjadi biner",
                 "Setiap karakter diubah menjadi kode UTF-8, lalu ditulis sebagai 8 bit.",
                 [["Jumlah karakter", angka(len(pesan))],
                  ["Ukuran pesan", f"{angka(len(pesan.encode('utf-8')))} byte"]],
                 contoh_biner(pesan)),
-        langkah("Menambahkan penanda akhir",
-                "Penanda ##### ditambahkan di belakang pesan, supaya saat dibaca program tahu di mana pesan berakhir.",
-                [["Penanda", "#####"], ["Total bit yang disisipkan", angka(len(bits))]]),
+        langkah("Menambahkan tanda pengenal dan panjang pesan",
+                "Di depan pesan ditulis tanda pengenal (4 byte) dan panjang pesan (4 byte), supaya saat dibaca program tahu berapa byte yang harus diambil.",
+                [["Tanda pengenal", TANDA_LSB.decode()], ["Panjang pesan", f"{angka(len(isi))} byte"],
+                 ["Total bit yang disisipkan", angka(len(bits))]]),
     ]
-    if len(bits) > kapasitas:
-        raise ValueError(f"Pesan terlalu panjang untuk gambar ini. Kapasitas gambar {angka(kapasitas // 8 - len(TANDA_AKHIR))} byte, "
-                         f"sedangkan pesan {angka(len(pesan.encode('utf-8')))} byte.")
+    if info["diputar"]:
+        L[0]["rincian"].append(["Arah foto", "diputar sesuai tag EXIF"])
+    if img.mode == "RGBA":
+        L[0]["rincian"].append(["Transparansi", "dipertahankan, tidak ikut diubah"])
+    if info["bingkai"] > 1:
+        L[0]["peringatan"] = (f"Berkas {fmt} ini berisi {angka(info['bingkai'])} gambar (animasi atau beberapa halaman). "
+                              "Hasilnya hanya gambar pertama dan tidak bergerak.")
     L.append(langkah("Memeriksa kapasitas",
                      "Setiap nilai warna menampung 1 bit, jadi kapasitas gambar sama dengan jumlah nilai warnanya.",
                      [["Kapasitas", f"{angka(kapasitas)} bit"], ["Terpakai", f"{angka(len(bits))} bit"],
@@ -209,7 +264,10 @@ def sembunyi_lsb_gambar(data, pesan, fmt):
                      tabel_sisip(contoh, "Nilai")))
 
     keluar = io.BytesIO()
-    Image.frombytes("RGB", (lebar, tinggi), bytes(nilai)).save(keluar, "PNG")
+    baru = Image.frombytes("RGB", (lebar, tinggi), bytes(nilai))
+    if img.mode == "RGBA":
+        baru.putalpha(img.getchannel("A"))
+    baru.save(keluar, "PNG", icc_profile=info["profil"])
     hasil = keluar.getvalue()
     L.append(langkah("Menyimpan sebagai PNG",
                      "Hasil disimpan dalam format PNG karena PNG bersifat lossless: nilai piksel disimpan persis, sehingga bit pesan tidak rusak.",
@@ -226,8 +284,9 @@ def sembunyi_lsb_wav(data, pesan):
     jumlah_sampel = len(bingkai) // lebar
     durasi = par.nframes / par.framerate if par.framerate else 0
 
-    muatan = pesan.encode("utf-8") + TANDA_AKHIR
-    bits = ke_bit(muatan)
+    isi = pesan.encode("utf-8")
+    periksa_kapasitas(len(isi), jumlah_sampel, "audio")
+    bits = ke_bit(TANDA_LSB + len(isi).to_bytes(4, "big") + isi)
     L = [
         langkah("Membaca audio",
                 "Berkas WAV dibuka dan diurai menjadi sampel suara. Setiap sampel adalah satu angka yang menyatakan tinggi gelombang.",
@@ -239,13 +298,11 @@ def sembunyi_lsb_wav(data, pesan):
                 [["Jumlah karakter", angka(len(pesan))],
                  ["Ukuran pesan", f"{angka(len(pesan.encode('utf-8')))} byte"]],
                 contoh_biner(pesan)),
-        langkah("Menambahkan penanda akhir",
-                "Penanda ##### ditambahkan di belakang pesan, supaya saat dibaca program tahu di mana pesan berakhir.",
-                [["Penanda", "#####"], ["Total bit yang disisipkan", angka(len(bits))]]),
+        langkah("Menambahkan tanda pengenal dan panjang pesan",
+                "Di depan pesan ditulis tanda pengenal (4 byte) dan panjang pesan (4 byte), supaya saat dibaca program tahu berapa byte yang harus diambil.",
+                [["Tanda pengenal", TANDA_LSB.decode()], ["Panjang pesan", f"{angka(len(isi))} byte"],
+                 ["Total bit yang disisipkan", angka(len(bits))]]),
     ]
-    if len(bits) > jumlah_sampel:
-        raise ValueError(f"Pesan terlalu panjang untuk audio ini. Kapasitas audio {angka(jumlah_sampel // 8 - len(TANDA_AKHIR))} byte, "
-                         f"sedangkan pesan {angka(len(pesan.encode('utf-8')))} byte.")
     L.append(langkah("Memeriksa kapasitas",
                      "Setiap sampel menampung 1 bit, jadi kapasitas audio sama dengan jumlah sampelnya.",
                      [["Kapasitas", f"{angka(jumlah_sampel)} bit"], ["Terpakai", f"{angka(len(bits))} bit"],
@@ -270,10 +327,35 @@ def sembunyi_lsb_wav(data, pesan):
     return hasil, ".wav", "audio/wav", "LSB pada sampel audio", L
 
 
+def letak_komentar_zip(data):
+    """Posisi angka panjang komentar (2 byte) di ujung berkas ZIP/DOCX/XLSX/PPTX, atau None."""
+    if not data.startswith(b"PK\x03\x04"):
+        return None
+    awal = data.rfind(b"PK\x05\x06")
+    if awal == -1 or awal + 22 > len(data):
+        return None
+    if awal + 22 + int.from_bytes(data[awal + 20:awal + 22], "little") != len(data):
+        return None
+    return awal + 20
+
+
+def tempel_di_akhir(data, muatan):
+    """Menempel data di akhir berkas. Pada ZIP dan dokumen Office, tambahan itu dicatat sebagai
+    komentar ZIP. Tanpa catatan ini Word menganggap berkasnya rusak."""
+    letak = letak_komentar_zip(data)
+    if letak is None:
+        return data + muatan
+    panjang = int.from_bytes(data[letak:letak + 2], "little") + len(muatan)
+    if panjang > 65535:
+        raise ValueError("Pesan terlalu panjang untuk jenis berkas ini. Berkas ZIP dan dokumen Office hanya bisa menampung pesan sekitar 65.000 byte.")
+    return data[:letak] + panjang.to_bytes(2, "little") + data[letak + 2:] + muatan
+
+
 def sembunyi_akhir_berkas(data, pesan, nama, kategori, fmt, alasan):
     isi = pesan.encode("utf-8")
-    muatan = EOF_AWAL + isi + EOF_AKHIR
-    hasil = data + muatan
+    muatan = EOF_AWAL + isi + EOF_AKHIR + str(len(isi)).zfill(EOF_ANGKA).encode()
+    hasil = tempel_di_akhir(data, muatan)
+    diubah = sum(x != y for x, y in zip(data[-65557:], hasil[max(0, len(data) - 65557):len(data)]))
     eks = os.path.splitext(nama)[1] or ""
     L = [
         langkah("Membaca berkas",
@@ -285,12 +367,14 @@ def sembunyi_akhir_berkas(data, pesan, nama, kategori, fmt, alasan):
                 [["Jumlah karakter", angka(len(pesan))], ["Ukuran pesan", f"{angka(len(isi))} byte"]],
                 contoh_biner(pesan)),
         langkah("Membungkus pesan dengan penanda",
-                "Pesan diapit penanda awal dan penanda akhir, supaya program bisa menemukannya kembali di dalam berkas.",
+                "Pesan diapit penanda awal dan penanda akhir, lalu panjang pesan ditulis paling belakang, supaya program bisa menemukannya kembali dengan tepat.",
                 [["Penanda awal", EOF_AWAL.decode()], ["Penanda akhir", EOF_AKHIR.decode()],
+                 ["Panjang pesan", f"{angka(len(isi))} byte"],
                  ["Total data yang ditambahkan", f"{angka(len(muatan))} byte"]]),
         langkah("Menempelkan di akhir berkas",
                 "Data ditulis setelah byte terakhir berkas asli. Aplikasi pemutar atau pembuka berkas berhenti membaca di akhir data aslinya, jadi tambahan ini diabaikan dan berkas tetap bisa dibuka normal.",
-                [["Posisi mulai", f"byte ke-{angka(len(data))}"], ["Isi asli yang diubah", "0 byte"]]),
+                [["Posisi mulai", f"byte ke-{angka(len(data))}"], ["Isi asli yang diubah",
+                                                                    f"{diubah} byte (catatan panjang komentar ZIP)" if diubah else "0 byte"]]),
         langkah("Menyimpan hasil",
                 "Berkas disimpan dengan format yang sama dengan aslinya.",
                 [["Format hasil", fmt], ["Ukuran asli", ukuran_teks(len(data))],
@@ -339,6 +423,15 @@ def tabel_baca(nilai_awal, satuan):
 
 
 def baca_akhir_berkas(data):
+    # format sekarang: panjang pesan ada di ujung berkas, jadi isi pesan boleh apa saja
+    ekor = data[-EOF_ANGKA:]
+    if len(ekor) == EOF_ANGKA and ekor.isdigit():
+        akhir = len(data) - EOF_ANGKA - len(EOF_AKHIR)
+        awal = akhir - int(ekor) - len(EOF_AWAL)
+        if awal >= 0 and data.startswith(EOF_AKHIR, akhir) and data.startswith(EOF_AWAL, awal):
+            return awal, data[awal + len(EOF_AWAL):akhir]
+
+    # format lama: hanya diapit dua penanda
     awal = data.rfind(EOF_AWAL)
     if awal == -1:
         return None
@@ -371,14 +464,11 @@ def baca(data, nama):
         L.append(langkah("Menggabungkan per 8 bit",
                          "Setiap 8 bit digabung menjadi 1 byte, lalu diubah kembali menjadi karakter.",
                          [["8 bit pertama", bit], ["Nilai desimal", str(kode)], ["Karakter", huruf]]))
-        mentah = cari_pesan_lsb(nilai)
+        mentah, lama = baca_lsb(nilai)
         if mentah is not None:
             pesan = mentah
             metode = "LSB pada piksel gambar"
-            L.append(langkah("Mencari penanda akhir",
-                             "Pembacaan berhenti saat penanda ##### ditemukan. Semua karakter sebelum penanda adalah isi pesan.",
-                             [["Penanda ditemukan pada", f"byte ke-{angka(len(mentah))}"],
-                              ["Panjang pesan", f"{angka(len(mentah))} byte"]]))
+            L.append(langkah_baca_lsb(mentah, lama))
 
     elif kategori == "audio-wav":
         try:
@@ -396,15 +486,12 @@ def baca(data, nama):
             L.append(langkah("Menggabungkan per 8 bit",
                              "Setiap 8 bit digabung menjadi 1 byte, lalu diubah kembali menjadi karakter.",
                              [["8 bit pertama", bit], ["Nilai desimal", str(kode)], ["Karakter", huruf]]))
-            mentah = cari_pesan_lsb(rendah)
+            mentah, lama = baca_lsb(rendah)
             if mentah is not None:
                 pesan = mentah
                 metode = "LSB pada sampel audio"
-                L.append(langkah("Mencari penanda akhir",
-                                 "Pembacaan berhenti saat penanda ##### ditemukan. Semua karakter sebelum penanda adalah isi pesan.",
-                                 [["Penanda ditemukan pada", f"byte ke-{angka(len(mentah))}"],
-                                  ["Panjang pesan", f"{angka(len(mentah))} byte"]]))
-        except wave.Error:
+                L.append(langkah_baca_lsb(mentah, lama))
+        except (wave.Error, EOFError):
             L.append(langkah("Membaca audio",
                              "Berkas WAV ini tidak memakai format PCM biasa, sehingga pencarian dilakukan di akhir berkas.",
                              [["Format", fmt], ["Ukuran", ukuran_teks(len(data))]]))
@@ -416,8 +503,8 @@ def baca(data, nama):
     if pesan is None:
         temuan = baca_akhir_berkas(data)
         L.append(langkah("Mencari penanda di akhir berkas",
-                         f"Program mencari penanda awal {EOF_AWAL.decode()} dari bagian belakang berkas.",
-                         [["Penanda awal", "ditemukan" if temuan else "tidak ditemukan"]]))
+                         f"Program mencari penanda {EOF_AWAL.decode()} dan {EOF_AKHIR.decode()} dari bagian belakang berkas.",
+                         [["Penanda", "ditemukan" if temuan else "tidak ditemukan"]]))
         if temuan:
             awal, isi = temuan
             pesan = isi
@@ -440,11 +527,6 @@ def baca(data, nama):
 
 
 # ====================== MEMBANDINGKAN ======================
-
-def info_gambar(data):
-    img = Image.open(io.BytesIO(data))
-    return img, img.format, img.size, img.mode
-
 
 def ke_data_url(img):
     wadah = io.BytesIO()
@@ -535,9 +617,15 @@ def buat_peta_akhir(panjang_asli, panjang_tambahan):
                          f"{'pertama ' if sesudah < panjang_tambahan else ''}data tambahan (warna tua). Satu kotak adalah satu byte."}
 
 
-def bandingkan(data_a, nama_a, data_b, nama_b):
+def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
+    """gambar_b diisi jika berkas hasil terlalu besar untuk ikut dikirim. Isinya:
+    format, mode, ukuran berkas (byte), resolusi, dan img (None jika resolusinya berbeda)."""
     kat_a, fmt_a = kenali_jenis(nama_a, data_a)
-    kat_b, fmt_b = kenali_jenis(nama_b, data_b)
+    if gambar_b:
+        kat_b, fmt_b, panjang_b = "gambar", gambar_b["format"], gambar_b["panjang"]
+    else:
+        kat_b, fmt_b = kenali_jenis(nama_b, data_b)
+        panjang_b = len(data_b)
 
     prop = []
 
@@ -551,14 +639,20 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
     tambah("Nama berkas", nama_a, nama_b)
     tambah("Jenis berkas", NAMA_KATEGORI[kat_a], NAMA_KATEGORI[kat_b])
     tambah("Format", fmt_a, fmt_b)
-    selisih = len(data_b) - len(data_a)
+    selisih = panjang_b - len(data_a)
     tanda = "+" if selisih > 0 else ("−" if selisih < 0 else "")
-    tambah("Ukuran berkas", ukuran_teks(len(data_a)), ukuran_teks(len(data_b)),
+    tambah("Ukuran berkas", ukuran_teks(len(data_a)), ukuran_teks(panjang_b),
            f"{tanda}{ukuran_teks(abs(selisih))}" if selisih else "")
     prop[-1]["berubah"] = selisih != 0     # pakai ukuran byte sebenarnya, bukan teks yang dibulatkan
 
-    identik = data_a == data_b
-    ditambah_di_akhir = (not identik) and len(data_b) > len(data_a) and data_b.startswith(data_a)
+    identik = not gambar_b and data_a == data_b
+    ditambah_di_akhir = not gambar_b and (not identik) and len(data_b) > len(data_a) and data_b.startswith(data_a)
+    komentar_zip = False
+    if not gambar_b and not identik and not ditambah_di_akhir and len(data_b) > len(data_a):
+        # ZIP dan dokumen Office: sama persis kecuali 2 byte pencatat panjang komentar
+        letak = letak_komentar_zip(data_a)
+        if letak is not None and data_b[:letak] == data_a[:letak] and data_b[letak + 2:len(data_a)] == data_a[letak + 2:]:
+            ditambah_di_akhir = komentar_zip = True
 
     if identik:
         ringkasan.append({"label": "Hasil perbandingan", "nilai": "Identik", "ket": "tidak ada satu byte pun yang berbeda"})
@@ -567,8 +661,13 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
     # ---------- dua-duanya gambar ----------
     elif kat_a == "gambar" and kat_b == "gambar":
         try:
-            img_a, _, uk_a, mode_a = info_gambar(data_a)
-            img_b, _, uk_b, mode_b = info_gambar(data_b)
+            img_a, info_a = buka_gambar(data_a)
+            uk_a, mode_a = img_a.size, info_a["mode"]
+            if gambar_b:
+                img_b, uk_b, mode_b = gambar_b["img"], gambar_b["resolusi"], gambar_b["mode"]
+            else:
+                img_b, info_b = buka_gambar(data_b)
+                uk_b, mode_b = img_b.size, info_b["mode"]
         except Exception:
             raise ValueError("Salah satu gambar tidak bisa dibuka.")
         tambah("Resolusi", f"{uk_a[0]} × {uk_a[1]} piksel", f"{uk_b[0]} × {uk_b[1]} piksel")
@@ -578,6 +677,18 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
         if fmt_a != fmt_b:
             kesimpulan.append(f"Format berubah dari {fmt_a} menjadi {fmt_b}. Hasil steganografi LSB disimpan sebagai PNG karena PNG lossless, sehingga bit pesan tidak rusak.")
         if uk_a == uk_b:
+            # transparansi dibandingkan terpisah, karena perhitungan di bawah hanya melihat warna
+            alfa_a = img_a.convert("RGBA").getchannel("A")
+            alfa_b = img_b.convert("RGBA").getchannel("A")
+            if img_a.mode == "RGBA" or img_b.mode == "RGBA":
+                alfa_beda = uk_a[0] * uk_a[1] - ImageChops.difference(alfa_a, alfa_b).histogram()[0]
+                prop.append({"nama": "Transparansi", "asli": "ada" if img_a.mode == "RGBA" else "tidak ada",
+                             "hasil": "ada" if img_b.mode == "RGBA" else "tidak ada",
+                             "berubah": alfa_beda > 0, "catatan": ""})
+                if alfa_beda:
+                    ringkasan.append({"label": "Transparansi yang berubah", "nilai": angka(alfa_beda),
+                                      "ket": f"dari {angka(uk_a[0] * uk_a[1])} piksel"})
+                    kesimpulan.append(f"Transparansi berubah pada {angka(alfa_beda)} piksel, jadi tampilan kedua gambar bisa terlihat berbeda walaupun nilai PSNR-nya tinggi. PSNR hanya menghitung warna merah, hijau, dan biru.")
             kesimpulan.append(f"Resolusi tidak berubah ({uk_a[0]} × {uk_a[1]} piksel). Penyisipan pesan tidak menambah atau mengurangi piksel.")
             a = img_a.convert("RGB")
             b = img_b.convert("RGB")
@@ -669,12 +780,16 @@ def bandingkan(data_a, nama_a, data_b, nama_b):
         if ditambah_di_akhir:
             tambahan = data_b[len(data_a):]
             ada_penanda = tambahan.startswith(EOF_AWAL)
-            ringkasan.append({"label": "Isi asli yang berubah", "nilai": "0 byte", "ket": "isi asli tetap utuh"})
+            ringkasan.append({"label": "Isi asli yang berubah", "nilai": "2 byte" if komentar_zip else "0 byte",
+                              "ket": "hanya catatan panjang komentar ZIP" if komentar_zip else "isi asli tetap utuh"})
             ringkasan.append({"label": "Data yang ditambahkan", "nilai": f"{angka(len(tambahan))} byte", "ket": "di akhir berkas"})
             ringkasan.append({"label": "Posisi tambahan", "nilai": f"byte ke-{angka(len(data_a))}", "ket": "setelah byte terakhir berkas asli"})
             tambah("Penanda pesan di akhir berkas", "tidak ada", "ada" if ada_penanda else "tidak ada")
             peta = buat_peta_akhir(len(data_a), len(tambahan))
-            kesimpulan.append(f"Seluruh {angka(len(data_a))} byte isi asli tidak berubah sama sekali.")
+            if komentar_zip:
+                kesimpulan.append("Isi dokumen tidak berubah. Yang berubah hanya 2 byte pencatat panjang komentar ZIP, supaya data tambahan dianggap komentar dan berkas tetap bisa dibuka.")
+            else:
+                kesimpulan.append(f"Seluruh {angka(len(data_a))} byte isi asli tidak berubah sama sekali.")
             kesimpulan.append(f"Ada {angka(len(tambahan))} byte data yang ditambahkan setelah akhir berkas asli. Inilah tempat pesan disimpan pada metode sisip akhir berkas.")
             kesimpulan.append("Karena isi aslinya utuh, berkas tetap bisa dibuka seperti biasa. Kelemahannya, ukuran berkas bertambah, sehingga perubahan lebih mudah diketahui daripada metode LSB.")
         elif not (kat_a == "audio-wav" and kat_b == "audio-wav"):
@@ -698,6 +813,39 @@ def ambil_berkas(kunci):
     return berkas.filename, berkas.read()
 
 
+def buka_kompresi(kiriman, n):
+    """Membuka data zlib yang panjang aslinya harus tepat n byte."""
+    data = zlib.decompressobj().decompress(kiriman, n + 1)
+    if len(data) != n:
+        raise ValueError
+    return data
+
+
+def gambar_dari_selisih(data_a):
+    """Untuk gambar besar: menyusun ulang piksel gambar hasil dari piksel gambar asli
+    + selisih pikselnya (XOR, dikompres zlib)."""
+    try:
+        gambar_a, _ = buka_gambar(data_a)
+    except Exception:
+        raise ValueError("Salah satu gambar tidak bisa dibuka.")
+    try:
+        f = request.form
+        ukuran = (int(f["lebar"]), int(f["tinggi"]))
+        hasil = {"format": f["format"][:20], "mode": f["mode"][:20], "panjang": int(f["panjang_hasil"]),
+                 "resolusi": ukuran, "img": None}
+        if ukuran == gambar_a.size:
+            mode = "RGBA" if f["kanal"] == "4" else "RGB"
+            piksel_a = gambar_a.convert(mode).tobytes()
+            _, kiriman = ambil_berkas("selisih_piksel")
+            n = len(piksel_a)
+            selisih = buka_kompresi(kiriman, n)
+            piksel_b = (int.from_bytes(piksel_a, "big") ^ int.from_bytes(selisih, "big")).to_bytes(n, "big")
+            hasil["img"] = Image.frombytes(mode, ukuran, piksel_b)
+        return hasil
+    except (KeyError, ValueError, TypeError, zlib.error):
+        raise ValueError("Data gambar hasil tidak lengkap. Coba bandingkan sekali lagi.")
+
+
 def susun_dari_selisih(data_a):
     """Menyusun ulang berkas hasil dari berkas asli + selisihnya (XOR, dikompres zlib)."""
     _, kiriman = ambil_berkas("selisih")
@@ -707,9 +855,7 @@ def susun_dari_selisih(data_a):
         if not 0 < panjang <= batas or len(data_a) > batas:
             raise ValueError
         n = max(len(data_a), panjang)
-        selisih = zlib.decompressobj().decompress(kiriman, n + 1)
-        if len(selisih) != n:
-            raise ValueError
+        selisih = buka_kompresi(kiriman, n)
     except (ValueError, TypeError, zlib.error):
         raise ValueError("Data berkas hasil tidak lengkap. Coba bandingkan sekali lagi.")
     a = int.from_bytes(data_a.ljust(n, b"\0"), "big")
@@ -727,7 +873,8 @@ def api_sembunyikan():
         nama, data = ambil_berkas("berkas")
         if nama is None:
             nama, data = ambil_berkas("gambar")      # nama lama, tetap diterima
-        pesan = request.form.get("pesan", "")
+        # formulir web mengubah Enter menjadi \r\n, dikembalikan supaya jumlah karakternya sama
+        pesan = request.form.get("pesan", "").replace("\r\n", "\n")
         if nama is None:
             return jsonify({"error": "Belum ada berkas yang dipilih."}), 400
         if not pesan.strip():
@@ -735,12 +882,14 @@ def api_sembunyikan():
 
         kategori, hasil, eks, mime, metode, L = sembunyikan(data, nama, pesan)
 
-        if DI_VERCEL and len(hasil) > 4.3 * 1024 * 1024:
-            return jsonify({"error": f"Berkas hasil berukuran {ukuran_teks(len(hasil))}, melebihi batas server (sekitar 4 MB). "
+        # hasil yang melebihi batas tidak akan bisa dibaca atau dibandingkan lagi, jadi ditolak sejak awal
+        if len(hasil) > BATAS_MB * 1024 * 1024:
+            return jsonify({"error": f"Berkas hasil berukuran {ukuran_teks(len(hasil))} ({angka(len(hasil))} byte), melebihi batas {BATAS_MB} MB, sehingga nanti tidak bisa dibaca lagi. "
                                      "Gunakan berkas yang lebih kecil. Untuk gambar, hasil PNG bisa jauh lebih besar daripada JPG aslinya."}), 413
 
         nama_hasil = os.path.splitext(nama)[0] + "_stego" + eks
-        info = {"langkah": L, "metode": metode, "jenis": NAMA_KATEGORI[kategori]}
+        info = {"langkah": L, "metode": metode, "jenis": NAMA_KATEGORI[kategori],
+                "peringatan": [x["peringatan"] for x in L if "peringatan" in x]}
         jawab = Response(hasil, mimetype=mime)
         jawab.headers["X-Proses"] = base64.b64encode(json.dumps(info, ensure_ascii=False).encode("utf-8")).decode()
         jawab.headers["X-Nama-Hasil"] = quote(nama_hasil)
@@ -766,10 +915,34 @@ def api_baca():
         return jsonify({"error": f"Terjadi kesalahan: {e}"}), 500
 
 
+@app.route("/api/piksel", methods=["POST"])
+def api_piksel():
+    """Mengubah gambar apa pun menjadi PNG RGB/RGBA biasa, supaya browser bisa
+    menghitung selisih piksel untuk gambar yang terlalu besar dikirim berdua."""
+    nama, data = ambil_berkas("berkas")
+    if nama is None:
+        return jsonify({"error": "Belum ada berkas yang dipilih."}), 400
+    try:
+        img, info = buka_gambar(data)
+        keluar = io.BytesIO()
+        img.save(keluar, "PNG")
+    except Exception:
+        return jsonify({"error": "Salah satu gambar tidak bisa dibuka."}), 400
+    if keluar.tell() > (BATAS_MB + 0.3) * 1024 * 1024:
+        return jsonify({"error": "Gambar ini terlalu besar untuk dibandingkan. Gunakan gambar dengan resolusi lebih kecil."}), 413
+    jawab = Response(keluar.getvalue(), mimetype="image/png")
+    jawab.headers["X-Format"] = kenali_jenis(nama, data)[1]
+    jawab.headers["X-Mode"] = info["mode"]
+    return jawab
+
+
 @app.route("/api/bandingkan", methods=["POST"])
 def api_bandingkan():
     try:
         nama_a, data_a = ambil_berkas("asli")
+        if nama_a is not None and "lebar" in request.form:
+            gambar_b = gambar_dari_selisih(data_a)
+            return jsonify(bandingkan(data_a, nama_a, None, request.form.get("nama_hasil") or "hasil", gambar_b))
         if nama_a is not None and "selisih" in request.files:
             nama_b, data_b = request.form.get("nama_hasil") or "hasil", susun_dari_selisih(data_a)
         else:
@@ -802,6 +975,7 @@ HALAMAN = r'''<!DOCTYPE html>
   :root {
     --pink: #FF8FB1;
     --pink-tua: #F06595;
+    --pink-tombol: #D6336C;   /* cukup gelap untuk teks putih (kontras 4,6:1) */
     --pink-gelap: #C2255C;
     --pink-muda: #FFE3EC;
     --pink-pucat: #FFF5F8;
@@ -831,12 +1005,12 @@ HALAMAN = r'''<!DOCTYPE html>
   /* ---------- tab ---------- */
   .tab-baris { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 18px; }
   .tab {
-    border: 2px solid var(--pink); background: var(--putih); color: var(--pink-tua);
+    border: 2px solid var(--pink); background: var(--putih); color: var(--pink-gelap);
     font: inherit; font-weight: 700; padding: 10px 22px; border-radius: 999px; cursor: pointer;
     transition: background .15s, color .15s;
   }
   .tab:hover { background: var(--pink-muda); }
-  .tab[aria-selected="true"] { background: var(--pink); color: var(--putih); }
+  .tab[aria-selected="true"] { background: var(--pink-tombol); border-color: var(--pink-tombol); color: var(--putih); }
   .tab:focus-visible, button:focus-visible, a:focus-visible, textarea:focus-visible {
     outline: 3px solid var(--pink-gelap); outline-offset: 2px;
   }
@@ -898,17 +1072,18 @@ HALAMAN = r'''<!DOCTYPE html>
     font: inherit; font-weight: 700; border-radius: 999px; padding: 11px 22px; cursor: pointer; text-decoration: none;
     border: 2px solid var(--pink); display: inline-flex; align-items: center; justify-content: center; transition: background .15s, transform .1s;
   }
-  .tombol.utama { background: var(--pink); color: var(--putih); }
-  .tombol.utama:hover { background: var(--pink-tua); border-color: var(--pink-tua); }
-  .tombol.kedua { background: var(--putih); color: var(--pink-tua); }
+  .tombol.utama { background: var(--pink-tombol); border-color: var(--pink-tombol); color: var(--putih); }
+  .tombol.utama:hover { background: var(--pink-gelap); border-color: var(--pink-gelap); }
+  .tombol.kedua { background: var(--putih); color: var(--pink-gelap); }
   .tombol.kedua:hover { background: var(--pink-muda); }
   .tombol:active { transform: translateY(1px); }
-  .tombol:disabled { background: var(--garis); border-color: var(--garis); color: var(--putih); cursor: not-allowed; }
+  .tombol:disabled, .tombol:disabled:hover { background: var(--pink-muda); border-color: var(--garis); color: var(--teks-redup); cursor: not-allowed; }
 
   .status { display: none; margin-top: 14px; padding: 12px 14px; border-radius: 12px; font-weight: 600; }
   .status.aktif { display: block; }
   .status.galat { background: #FFE3E3; color: #C92A2A; }
   .status.info { background: var(--pink-muda); color: var(--pink-gelap); }
+  .status.peringatan { background: #FFF3D6; color: #7A4B00; }
   .status.sukses { background: #E6F4EA; color: var(--hijau); }
 
   /* ---------- alur proses ---------- */
@@ -925,7 +1100,7 @@ HALAMAN = r'''<!DOCTYPE html>
     display: flex; align-items: center; justify-content: center; font-size: .9em;
   }
   .tahap.jalan .bulat { border-color: var(--pink-muda); border-top-color: var(--pink-tua); animation: putar .8s linear infinite; color: transparent; }
-  .tahap.selesai .bulat { background: var(--pink); border-color: var(--pink); color: var(--putih); }
+  .tahap.selesai .bulat { background: var(--pink-tombol); border-color: var(--pink-tombol); color: var(--putih); }
   @keyframes putar { to { transform: rotate(360deg); } }
   .tahap h4 { font-size: 1em; color: var(--teks); padding-top: 4px; }
   .tahap p { color: var(--teks-redup); font-size: .93em; margin-top: 2px; }
@@ -939,7 +1114,7 @@ HALAMAN = r'''<!DOCTYPE html>
   th, td { border: 1px solid var(--garis); padding: 6px 10px; text-align: left; }
   th { background: var(--pink-muda); color: var(--pink-gelap); }
   td.mono, .mono { font-family: Consolas, 'Courier New', monospace; }
-  tr.sorot td { background: var(--pink); color: var(--putih); font-weight: 700; }
+  tr.sorot td { background: var(--pink-tombol); color: var(--putih); font-weight: 700; }
 
   /* ---------- hasil ---------- */
   .hasil { display: none; margin-top: 20px; border-top: 1px solid var(--garis); padding-top: 18px; }
@@ -947,7 +1122,7 @@ HALAMAN = r'''<!DOCTYPE html>
   .hasil h3 { color: var(--pink-gelap); font-size: 1.1em; margin-bottom: 12px; }
   .dua-kolom { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   .dua-kolom .label { font-weight: 700; color: var(--pink-gelap); margin-bottom: 6px; }
-  .dua-kolom .pratinjau { margin-top: 0; }
+  .hasil .dua-kolom .pratinjau { margin-top: 0; }
   .catatan { color: var(--teks-redup); font-size: .92em; margin-top: 10px; }
 
   .kotak-pesan {
@@ -962,8 +1137,12 @@ HALAMAN = r'''<!DOCTYPE html>
   .ringkas .k { font-size: .82em; color: var(--teks-redup); }
 
   .lencana { font-size: .78em; font-weight: 700; padding: 2px 10px; border-radius: 999px; white-space: nowrap; }
-  .lencana.ubah { background: var(--pink); color: var(--putih); }
+  .lencana.ubah { background: var(--pink-tombol); color: var(--putih); }
   .lencana.tetap { background: #E6F4EA; color: var(--hijau); }
+
+  .kesimpulan { margin-top: 16px; }
+  .kesimpulan ul { padding-left: 20px; }
+  .kesimpulan li { margin-bottom: 6px; }
 
   .peta { margin-top: 16px; }
   .peta-dua { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -983,6 +1162,8 @@ HALAMAN = r'''<!DOCTYPE html>
     .dua-kolom, .peta-dua { grid-template-columns: 1fr; }
     .kartu { padding: 18px; }
     header h1 { font-size: 1.7em; }
+    .tab-baris { flex-wrap: nowrap; gap: 6px; }
+    .tab { flex: 1 1 0; min-width: 0; padding: 8px 4px; font-size: .84em; line-height: 1.25; border-radius: 16px; }
   }
   @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; animation-duration: 0.01s !important; }
@@ -1118,6 +1299,12 @@ HALAMAN = r'''<!DOCTYPE html>
     return (n / 1024 / 1024).toFixed(2).replace(".", ",") + " MB";
   }
 
+  // Kalau hanya lewat sedikit, "4,00 MB melebihi 4 MB" membingungkan, jadi tulis lebihnya.
+  function ukuranLebih(n) {
+    const lebih = n - BATAS_MB * 1024 * 1024;
+    return lebih < 10240 ? BATAS_MB + " MB lebih " + lebih.toLocaleString("id-ID") + " byte" : ukuranTeks(n);
+  }
+
   function durasiTeks(detik) {
     if (!isFinite(detik)) return null;
     const m = Math.floor(detik / 60), d = Math.round(detik % 60);
@@ -1246,11 +1433,12 @@ HALAMAN = r'''<!DOCTYPE html>
     async function pasang(file, tanpaMuat) {
       const ini = ++giliran;
       aturStatus(galat, "");
-      if (!file) { keadaan.file = null; isiPratinjau(pratinjau, null); muat.classList.remove("aktif"); opsi.saatBerubah && opsi.saatBerubah(null); return; }
+      muat.classList.remove("aktif");      // batang milik berkas sebelumnya, kalau masih berjalan
+      if (!file) { keadaan.file = null; isiPratinjau(pratinjau, null); opsi.saatBerubah && opsi.saatBerubah(null); return; }
 
       if (file.size > BATAS_MB * 1024 * 1024) {
         keadaan.file = null; isiPratinjau(pratinjau, null); input.value = "";
-        aturStatus(galat, "Berkas \"" + file.name + "\" berukuran " + ukuranTeks(file.size) + ", melebihi batas " + BATAS_MB + " MB.", "galat");
+        aturStatus(galat, "Berkas \"" + file.name + "\" berukuran " + ukuranLebih(file.size) + ", melebihi batas " + BATAS_MB + " MB.", "galat");
         opsi.saatBerubah && opsi.saatBerubah(null);
         return;
       }
@@ -1396,6 +1584,7 @@ HALAMAN = r'''<!DOCTYPE html>
   }
   pesan.addEventListener("input", () => {
     $("hitung").textContent = Array.from(pesan.value).length + " karakter";
+    bersihkanKeluaranSembunyi();         // hasil lama tidak cocok lagi dengan pesan yang baru
     perbaruiTombolSembunyi();
   });
 
@@ -1452,6 +1641,10 @@ HALAMAN = r'''<!DOCTYPE html>
     const h = $("hasil-sembunyi");
     h.textContent = "";
     h.appendChild(buat("h3", null, "Pesan berhasil disembunyikan"));
+    (info.peringatan || []).forEach((t) => {
+      const w = buat("div"); aturStatus(w, "Perhatian: " + t, "peringatan");
+      w.style.margin = "0 0 14px"; h.appendChild(w);
+    });
 
     const dua = buat("div", "dua-kolom");
     [["Berkas asli", asli], ["Berkas hasil (berisi pesan)", hasil]].forEach(([label, f]) => {
@@ -1562,8 +1755,91 @@ HALAMAN = r'''<!DOCTYPE html>
     const x = new Uint8Array(await a.arrayBuffer()), y = new Uint8Array(await b.arrayBuffer());
     const d = new Uint8Array(Math.max(x.length, y.length));
     for (let i = 0; i < d.length; i++) d[i] = x[i] ^ y[i];   // di luar panjang berkas dihitung 0
-    return new Response(new Blob([d]).stream().pipeThrough(new CompressionStream("deflate"))).blob();
+    return kompres(d);
   }
+  const alirkan = (blob, alat) => new Response(blob.stream().pipeThrough(alat));
+  const kompres = (data) => alirkan(new Blob([data]), new CompressionStream("deflate")).blob();
+
+  // Mengurai PNG 8 bit RGB/RGBA menjadi nilai piksel yang persis. Canvas tidak dipakai karena
+  // bisa menggeser nilai warna. Mengembalikan null untuk PNG jenis lain.
+  async function uraiPng(blob) {
+    const u = new Uint8Array(await blob.arrayBuffer());
+    const dv = new DataView(u.buffer);
+    if (u.length < 33 || dv.getUint32(0) !== 0x89504E47) return null;
+    const lebar = dv.getUint32(16), tinggi = dv.getUint32(20), kanal = u[25] === 2 ? 3 : u[25] === 6 ? 4 : 0;
+    if (u[24] !== 8 || !kanal || u[28] !== 0) return null;
+    const idat = [];
+    for (let p = 8; p + 12 <= u.length;) {
+      const n = dv.getUint32(p), jenis = String.fromCharCode(...u.subarray(p + 4, p + 8));
+      if (jenis === "tRNS" || jenis === "eXIf") return null;     // perlu diolah server dulu
+      if (jenis === "IDAT") idat.push(u.subarray(p + 8, p + 8 + n));
+      if (jenis === "IEND") break;
+      p += n + 12;
+    }
+    const m = new Uint8Array(await alirkan(new Blob(idat), new DecompressionStream("deflate")).arrayBuffer());
+    const baris = lebar * kanal;
+    if (m.length !== (baris + 1) * tinggi) return null;
+    const x = new Uint8Array(baris * tinggi);
+    for (let y = 0; y < tinggi; y++) {
+      const saring = m[y * (baris + 1)], dari = y * (baris + 1) + 1, ke = y * baris;
+      for (let i = 0; i < baris; i++) {
+        const kiri = i >= kanal ? x[ke + i - kanal] : 0;
+        const atas = y ? x[ke + i - baris] : 0;
+        let t = 0;
+        if (saring === 1) t = kiri;
+        else if (saring === 2) t = atas;
+        else if (saring === 3) t = (kiri + atas) >> 1;
+        else if (saring === 4) {
+          const sudut = y && i >= kanal ? x[ke + i - baris - kanal] : 0;
+          const pa = Math.abs(atas - sudut), pb = Math.abs(kiri - sudut), pc = Math.abs(kiri + atas - 2 * sudut);
+          t = pa <= pb && pa <= pc ? kiri : pb <= pc ? atas : sudut;
+        }
+        x[ke + i] = m[dari + i] + t;
+      }
+    }
+    return { lebar, tinggi, kanal, piksel: x, format: "PNG", mode: kanal === 4 ? "RGBA" : "RGB" };
+  }
+
+  async function ambilPiksel(file) {
+    const langsung = await uraiPng(file).catch(() => null);
+    if (langsung) return langsung;
+    const fd = new FormData(); fd.append("berkas", file);
+    const r = await fetch("/api/piksel", { method: "POST", body: fd });
+    if (!r.ok) throw new Error(await bacaGalat(r));
+    const g = await uraiPng(await r.blob());
+    if (!g) throw new Error("Gambar tidak bisa dibandingkan.");
+    g.format = r.headers.get("X-Format"); g.mode = r.headers.get("X-Mode");
+    return g;
+  }
+
+  function jadiRgba(g) {
+    if (g.kanal === 4) return g.piksel;
+    const y = new Uint8Array(g.lebar * g.tinggi * 4);
+    for (let i = 0, j = 0; j < y.length; i += 3, j += 4) {
+      y[j] = g.piksel[i]; y[j + 1] = g.piksel[i + 1]; y[j + 2] = g.piksel[i + 2]; y[j + 3] = 255;
+    }
+    return y;
+  }
+
+  // Dua gambar yang terlalu besar dikirim berdua: kirim gambar asli + selisih pikselnya.
+  async function isiSelisihGambar(fd, a, b) {
+    const ga = await ambilPiksel(a), gb = await ambilPiksel(b);
+    fd.append("nama_hasil", b.name); fd.append("panjang_hasil", b.size);
+    fd.append("format", gb.format); fd.append("mode", gb.mode);
+    fd.append("lebar", gb.lebar); fd.append("tinggi", gb.tinggi);
+    if (ga.lebar !== gb.lebar || ga.tinggi !== gb.tinggi) return;   // resolusi beda, piksel tidak dibandingkan
+    const kanal = Math.max(ga.kanal, gb.kanal);
+    const x = kanal === 4 ? jadiRgba(ga) : ga.piksel, y = kanal === 4 ? jadiRgba(gb) : gb.piksel;
+    const d = new Uint8Array(x.length);
+    for (let i = 0; i < d.length; i++) d[i] = x[i] ^ y[i];
+    const selisih = await kompres(d);
+    if (!muatSekaliKirim(a.size + selisih.size)) {
+      throw new Error("Isi kedua gambar berbeda jauh, jadi kemungkinan bukan pasangan berkas asli dan hasil. Ukurannya juga terlalu besar untuk dikirim bersamaan.");
+    }
+    fd.append("kanal", kanal); fd.append("selisih_piksel", selisih, "selisih.bin");
+  }
+
+  const muatSekaliKirim = (n) => n <= (BATAS_MB + 0.3) * 1024 * 1024;
 
   $("btn-banding").addEventListener("click", async () => {
     const a = pAsli.file, b = pHasil.file; if (!a || !b) return;
@@ -1582,11 +1858,15 @@ HALAMAN = r'''<!DOCTYPE html>
         // Terlalu besar untuk sekali kirim: kirim berkas asli + selisihnya saja.
         const selisih = await buatSelisih(a, b);
         if (!sah()) return;
-        if (!selisih || a.size + selisih.size > (BATAS_MB + 0.3) * 1024 * 1024) {
+        if (selisih && muatSekaliKirim(a.size + selisih.size)) {
+          fd.append("selisih", selisih, "selisih.bin");
+          fd.append("nama_hasil", b.name); fd.append("panjang_hasil", b.size);
+        } else if (selisih && window.DecompressionStream && jenisBerkas(a) === "gambar" && jenisBerkas(b) === "gambar") {
+          await isiSelisihGambar(fd, a, b);
+          if (!sah()) return;
+        } else {
           throw new Error("Ukuran kedua berkas jika dijumlah " + ukuranTeks(a.size + b.size) + ", melebihi batas " + BATAS_MB + " MB untuk sekali kirim. Gunakan berkas yang lebih kecil.");
         }
-        fd.append("selisih", selisih, "selisih.bin");
-        fd.append("nama_hasil", b.name); fd.append("panjang_hasil", b.size);
       }
       const r = await fetch("/api/bandingkan", { method: "POST", body: fd });
       if (!sah()) return;
@@ -1640,6 +1920,14 @@ HALAMAN = r'''<!DOCTYPE html>
       tbody.appendChild(tr);
     });
     tb.appendChild(tbody); g.appendChild(tb); h.appendChild(g);
+
+    if (data.kesimpulan && data.kesimpulan.length) {
+      const k = buat("div", "kesimpulan");
+      k.appendChild(buat("div", "judul-langkah", "Kesimpulan"));
+      const ul = buat("ul");
+      data.kesimpulan.forEach((t) => ul.appendChild(buat("li", null, t)));
+      k.appendChild(ul); h.appendChild(k);
+    }
 
     if (data.peta) {
       const p = buat("div", "peta");

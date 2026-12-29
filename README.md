@@ -55,15 +55,20 @@ Saat diproses, website menampilkan alur prosesnya tahap demi tahap.
 | File lain (PDF, DOCX, ZIP, dan lainnya) | Sisip di akhir berkas | Sama dengan aslinya |
 
 - **LSB (Least Significant Bit)**: bit terakhir setiap nilai warna atau sampel diganti dengan bit pesan.
-  Pesan diakhiri penanda `#####`.
+  Di depan pesan ditulis tanda pengenal `STG6` dan panjang pesan (4 byte), sehingga isi pesan boleh apa saja.
+  Berkas hasil versi lama (penanda `#####`) tetap bisa dibaca.
+  Pada gambar, transparansi dan arah foto (EXIF) dipertahankan. Dari GIF animasi hanya gambar pertama yang disimpan.
 - **Sisip di akhir berkas**: pesan ditempel setelah byte terakhir berkas, diapit penanda
-  `<<STEGO-K6>>` dan `<<AKHIR-K6>>`. Isi asli berkas tidak diubah.
+  `<<STEGO-K6>>` dan `<<AKHIR-K6>>`, lalu panjang pesan (10 digit). Isi asli berkas tidak diubah.
+  Pada ZIP dan dokumen Office (DOCX, XLSX, PPTX), tambahan itu dicatat sebagai komentar ZIP supaya tetap bisa dibuka di Word
+  (pesan maksimal sekitar 65.000 byte).
 
 ## Batas ukuran
 
 - Di laptop: 50 MB per berkas.
 - Di Vercel: 4 MB per berkas, karena Vercel hanya menerima kiriman sekitar 4,5 MB per permintaan.
   Gambar hasil (PNG) bisa lebih besar daripada JPG aslinya, jadi pakai gambar berukuran sedang.
+- Berkas hasil yang melebihi batas ditolak, karena tidak akan bisa dibaca lagi.
 
 ## Hosting di Vercel
 
