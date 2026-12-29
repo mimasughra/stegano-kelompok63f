@@ -520,7 +520,6 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
         prop.append({"nama": nama, "asli": a, "hasil": b, "berubah": a != b, "catatan": catatan})
 
     ringkasan = []
-    kesimpulan = []
     peta = None
 
     tambah("Nama berkas", nama_a, nama_b)
@@ -543,7 +542,6 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
 
     if identik:
         ringkasan.append({"label": "Hasil perbandingan", "nilai": "Identik", "ket": "tidak ada satu byte pun yang berbeda"})
-        kesimpulan.append("Kedua berkas identik. Tidak ada pesan yang disisipkan, atau berkas yang dibandingkan adalah berkas yang sama.")
 
     # ---------- dua-duanya gambar ----------
     elif kat_a == "gambar" and kat_b == "gambar":
@@ -571,7 +569,6 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
                 if alfa_beda:
                     ringkasan.append({"label": "Transparansi yang berubah", "nilai": angka(alfa_beda),
                                       "ket": f"dari {angka(uk_a[0] * uk_a[1])} piksel"})
-                    kesimpulan.append(f"Transparansi berubah pada {angka(alfa_beda)} piksel, jadi tampilan kedua gambar bisa terlihat berbeda walaupun nilai PSNR-nya tinggi. PSNR hanya menghitung warna merah, hijau, dan biru.")
             a = img_a.convert("RGB")
             b = img_b.convert("RGB")
             beda = ImageChops.difference(a, b)
@@ -601,19 +598,11 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
                 ringkasan.append({"label": "PSNR", "nilai": f"{psnr:.2f} dB".replace(".", ","),
                                   "ket": "makin tinggi, makin mirip"})
 
-            if nilai_berubah == 0:
-                kesimpulan.append("Nilai piksel kedua gambar sama persis. Perbedaan berkas hanya ada pada cara penyimpanannya (format atau data tambahan), bukan pada gambarnya.")
-            else:
-                kesimpulan.append(f"Hanya {angka(nilai_berubah)} dari {angka(total)} nilai warna yang berubah.")
-                if maks <= 1:
-                    kesimpulan.append("Perubahan terbesar hanya 1 tingkat warna. Ini menunjukkan bahwa yang diubah hanya bit terakhir (LSB), sesuai cara kerja metode LSB.")
-                else:
-                    kesimpulan.append(f"Perubahan terbesar mencapai {maks} tingkat warna. Ini lebih besar daripada perubahan LSB (1 tingkat), jadi kemungkinan gambar asli berformat lossy seperti JPEG, atau gambar sudah diolah dengan cara lain.")
-
+            if nilai_berubah:
                 # peta perubahan: letak perubahan pada gambar + potongan yang diperbesar
                 peta = buat_peta(gabung, kotak)
         else:
-            kesimpulan.append("Resolusi kedua gambar berbeda, sehingga piksel tidak bisa dibandingkan satu per satu. Steganografi LSB tidak mengubah resolusi, jadi kemungkinan kedua gambar ini bukan pasangan asli dan hasil.")
+            ringkasan.append({"label": "Hasil perbandingan", "nilai": "Tidak bisa dihitung", "ket": "resolusi kedua gambar berbeda"})
 
     # ---------- dua-duanya WAV ----------
     elif kat_a == "audio-wav" and kat_b == "audio-wav" and not ditambah_di_akhir:
@@ -641,13 +630,10 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
             ringkasan.append({"label": "Sampel yang berubah", "nilai": angka(rendah_beda), "ket": f"dari {angka(jumlah)} sampel"})
             ringkasan.append({"label": "Persentase berubah", "nilai": f"{rendah_beda / jumlah * 100:.4f}%".replace(".", ","), "ket": "dari seluruh sampel"})
             ringkasan.append({"label": "Perubahan terbesar", "nilai": "1 tingkat" if hanya_lsb else "lebih dari 1", "ket": f"dari {angka(2 ** (sw * 8))} tingkat"})
-            kesimpulan.append(f"Hanya {angka(rendah_beda)} dari {angka(jumlah)} sampel yang berubah.")
-            if hanya_lsb and rendah_beda:
-                kesimpulan.append("Setiap sampel yang berubah hanya bergeser 1 tingkat. Ini menunjukkan bahwa yang diubah hanya bit terakhir (LSB), dan perubahan sekecil itu tidak terdengar.")
             if fa != fb:
                 peta = buat_peta_wav(fa, fb, pa)
         else:
-            kesimpulan.append("Pengaturan kedua audio berbeda, sehingga sampel tidak bisa dibandingkan satu per satu.")
+            ringkasan.append({"label": "Hasil perbandingan", "nilai": "Tidak bisa dihitung", "ket": "pengaturan kedua audio berbeda"})
 
     # ---------- jenis lain / campuran ----------
     if not identik and not (kat_a == "gambar" and kat_b == "gambar"):
@@ -660,20 +646,14 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
             ringkasan.append({"label": "Posisi tambahan", "nilai": f"byte ke-{angka(len(data_a))}", "ket": "setelah byte terakhir berkas asli"})
             tambah("Penanda pesan di akhir berkas", "tidak ada", "ada" if ada_penanda else "tidak ada")
             peta = buat_peta_akhir(len(data_a), len(tambahan))
-            if komentar_zip:
-                kesimpulan.append("Isi dokumen tidak berubah. Yang berubah hanya 2 byte pencatat panjang komentar ZIP, supaya data tambahan dianggap komentar dan berkas tetap bisa dibuka.")
-            else:
-                kesimpulan.append(f"Seluruh {angka(len(data_a))} byte isi asli tidak berubah sama sekali.")
-            kesimpulan.append(f"Ada {angka(len(tambahan))} byte data yang ditambahkan setelah akhir berkas asli. Inilah tempat pesan disimpan pada metode sisip akhir berkas.")
         elif not (kat_a == "audio-wav" and kat_b == "audio-wav"):
             n = min(len(data_a), len(data_b))
             beda = sum(1 for x, y in zip(data_a, data_b) if x != y)
             ringkasan.append({"label": "Byte yang berbeda", "nilai": angka(beda), "ket": f"dari {angka(n)} byte yang dibandingkan"})
             if len(data_a) != len(data_b):
                 ringkasan.append({"label": "Selisih ukuran", "nilai": ukuran_teks(abs(selisih)), "ket": "panjang berkas berbeda"})
-            kesimpulan.append("Kedua berkas berbeda di banyak tempat dan bukan hanya di bagian akhir, jadi kemungkinan keduanya bukan pasangan asli dan hasil.")
 
-    return {"properti": prop, "ringkasan": ringkasan, "kesimpulan": kesimpulan[:2], "peta": peta,
+    return {"properti": prop, "ringkasan": ringkasan, "peta": peta,
             "identik": identik}
 
 
@@ -1024,9 +1004,6 @@ HALAMAN = r'''<!DOCTYPE html>
   .lencana.ubah { background: var(--pink-tombol); color: var(--putih); }
   .lencana.tetap { background: #E6F4EA; color: var(--hijau); }
 
-  .kesimpulan { margin-top: 16px; }
-  .kesimpulan ul { padding-left: 20px; }
-  .kesimpulan li { margin-bottom: 6px; }
 
   .peta { margin-top: 16px; }
   .peta-dua { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -1865,14 +1842,6 @@ HALAMAN = r'''<!DOCTYPE html>
       tbody.appendChild(tr);
     });
     tb.appendChild(tbody); g.appendChild(tb); h.appendChild(g);
-
-    if (data.kesimpulan && data.kesimpulan.length) {
-      const k = buat("div", "kesimpulan");
-      k.appendChild(buat("div", "judul-langkah", "Kesimpulan"));
-      const ul = buat("ul");
-      data.kesimpulan.forEach((t) => ul.appendChild(buat("li", null, t)));
-      k.appendChild(ul); h.appendChild(k);
-    }
 
     if (data.peta) {
       const p = buat("div", "peta");
