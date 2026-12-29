@@ -158,7 +158,7 @@ def buka_gambar(data):
     """Membuka gambar supaya tampil sama seperti aslinya: diputar sesuai tag EXIF
     dan transparansinya dipertahankan. Hasilnya selalu mode RGB atau RGBA."""
     img = Image.open(io.BytesIO(data))
-    info = {"mode": img.mode, "format": img.format, "bingkai": getattr(img, "n_frames", 1),
+    info = {"bingkai": getattr(img, "n_frames", 1),
             "diputar": img.getexif().get(0x0112, 1) not in (0, 1),
             # profil warna ikut disimpan supaya warnanya tidak bergeser
             "profil": img.info.get("icc_profile") if img.mode in ("RGB", "RGBA", "P") else None}
@@ -233,7 +233,7 @@ def sembunyi_lsb_gambar(data, pesan, fmt):
     L = [
         langkah("Membaca gambar",
                 "Gambar dibuka dan setiap piksel diurai menjadi tiga nilai warna: merah, hijau, dan biru.",
-                [["Format", fmt], ["Resolusi", f"{lebar} × {tinggi} piksel"], ["Mode warna", info["mode"]],
+                [["Format", fmt], ["Resolusi", f"{lebar} × {tinggi} piksel"],
                  ["Jumlah nilai warna", angka(kapasitas)], ["Metode", "LSB pada nilai warna piksel"]]),
         langkah("Mengubah pesan menjadi biner",
                 "Setiap karakter diubah menjadi kode UTF-8, lalu ditulis sebagai 8 bit.",
@@ -594,24 +594,10 @@ def buat_peta_wav(fa, fb, par):
 
 def buat_peta_akhir(panjang_asli, panjang_tambahan):
     """Peta perubahan untuk metode sisip akhir berkas:
-    - letak: satu batang yang mewakili seluruh berkas, data tambahan di ujung kanan
-    - besar: byte di sekitar batas antara isi asli dan data tambahan"""
-    lebar, tinggi = 860, 60
-    sebenarnya = lebar * panjang_tambahan / (panjang_asli + panjang_tambahan)
-    ujung = max(8, round(sebenarnya))
-    letak = Image.new("RGB", (lebar, tinggi), "#FFD3E0")
-    ImageDraw.Draw(letak).rectangle((lebar - ujung, 0, lebar - 1, tinggi - 1), fill="#C2255C")
-
+    byte di sekitar batas antara isi asli dan data tambahan."""
     sebelum = min(40, panjang_asli)
     sesudah = min(160, panjang_tambahan)
-    ket = ("Seluruh isi berkas, dari byte pertama (kiri) sampai byte terakhir (kanan). "
-           "Warna muda adalah isi asli yang tetap utuh, warna tua di ujung kanan adalah data tambahan.")
-    if sebenarnya < 8:
-        ket += " Bagian warna tua digambar lebih lebar dari ukuran sebenarnya supaya terlihat."
-    return {"letak": ke_data_url(letak), "besar": ke_data_url(gambar_kotak([False] * sebelum + [True] * sesudah)),
-            "lebar": True,
-            "alt_letak": "Letak data tambahan di akhir berkas",
-            "ket_letak": ket,
+    return {"letak": None, "besar": ke_data_url(gambar_kotak([False] * sebelum + [True] * sesudah)), "lebar": True,
             "alt_besar": "Byte di sekitar akhir berkas asli, diperbesar",
             "ket_besar": f"Diperbesar: {sebelum} byte terakhir isi asli (warna muda), lalu {sesudah} byte "
                          f"{'pertama ' if sesudah < panjang_tambahan else ''}data tambahan (warna tua). Satu kotak adalah satu byte."}
@@ -619,7 +605,7 @@ def buat_peta_akhir(panjang_asli, panjang_tambahan):
 
 def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
     """gambar_b diisi jika berkas hasil terlalu besar untuk ikut dikirim. Isinya:
-    format, mode, ukuran berkas (byte), resolusi, dan img (None jika resolusinya berbeda)."""
+    format, ukuran berkas (byte), resolusi, dan img (None jika resolusinya berbeda)."""
     kat_a, fmt_a = kenali_jenis(nama_a, data_a)
     if gambar_b:
         kat_b, fmt_b, panjang_b = "gambar", gambar_b["format"], gambar_b["panjang"]
@@ -661,21 +647,17 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
     # ---------- dua-duanya gambar ----------
     elif kat_a == "gambar" and kat_b == "gambar":
         try:
-            img_a, info_a = buka_gambar(data_a)
-            uk_a, mode_a = img_a.size, info_a["mode"]
+            img_a, _ = buka_gambar(data_a)
+            uk_a = img_a.size
             if gambar_b:
-                img_b, uk_b, mode_b = gambar_b["img"], gambar_b["resolusi"], gambar_b["mode"]
+                img_b, uk_b = gambar_b["img"], gambar_b["resolusi"]
             else:
-                img_b, info_b = buka_gambar(data_b)
-                uk_b, mode_b = img_b.size, info_b["mode"]
+                img_b, _ = buka_gambar(data_b)
+                uk_b = img_b.size
         except Exception:
             raise ValueError("Salah satu gambar tidak bisa dibuka.")
         tambah("Resolusi", f"{uk_a[0]} × {uk_a[1]} piksel", f"{uk_b[0]} × {uk_b[1]} piksel")
-        tambah("Jumlah piksel", angka(uk_a[0] * uk_a[1]), angka(uk_b[0] * uk_b[1]))
-        tambah("Mode warna", mode_a, mode_b)
 
-        if fmt_a != fmt_b:
-            kesimpulan.append(f"Format berubah dari {fmt_a} menjadi {fmt_b}. Hasil steganografi LSB disimpan sebagai PNG karena PNG lossless, sehingga bit pesan tidak rusak.")
         if uk_a == uk_b:
             # transparansi dibandingkan terpisah, karena perhitungan di bawah hanya melihat warna
             alfa_a = img_a.convert("RGBA").getchannel("A")
@@ -689,7 +671,6 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
                     ringkasan.append({"label": "Transparansi yang berubah", "nilai": angka(alfa_beda),
                                       "ket": f"dari {angka(uk_a[0] * uk_a[1])} piksel"})
                     kesimpulan.append(f"Transparansi berubah pada {angka(alfa_beda)} piksel, jadi tampilan kedua gambar bisa terlihat berbeda walaupun nilai PSNR-nya tinggi. PSNR hanya menghitung warna merah, hijau, dan biru.")
-            kesimpulan.append(f"Resolusi tidak berubah ({uk_a[0]} × {uk_a[1]} piksel). Penyisipan pesan tidak menambah atau mengurangi piksel.")
             a = img_a.convert("RGB")
             b = img_b.convert("RGB")
             beda = ImageChops.difference(a, b)
@@ -722,18 +703,11 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
             if nilai_berubah == 0:
                 kesimpulan.append("Nilai piksel kedua gambar sama persis. Perbedaan berkas hanya ada pada cara penyimpanannya (format atau data tambahan), bukan pada gambarnya.")
             else:
-                kesimpulan.append(f"Hanya {angka(nilai_berubah)} dari {angka(total)} nilai warna yang berubah: "
-                                  f"{angka(per_kanal[0])} nilai merah, {angka(per_kanal[1])} nilai hijau, dan {angka(per_kanal[2])} nilai biru.")
+                kesimpulan.append(f"Hanya {angka(nilai_berubah)} dari {angka(total)} nilai warna yang berubah.")
                 if maks <= 1:
                     kesimpulan.append("Perubahan terbesar hanya 1 tingkat warna. Ini menunjukkan bahwa yang diubah hanya bit terakhir (LSB), sesuai cara kerja metode LSB.")
                 else:
                     kesimpulan.append(f"Perubahan terbesar mencapai {maks} tingkat warna. Ini lebih besar daripada perubahan LSB (1 tingkat), jadi kemungkinan gambar asli berformat lossy seperti JPEG, atau gambar sudah diolah dengan cara lain.")
-                if kotak:
-                    letak = (f"baris piksel ke-{kotak[1] + 1}" if kotak[3] - kotak[1] == 1
-                             else f"baris piksel ke-{kotak[1] + 1} sampai ke-{kotak[3]}")
-                    kesimpulan.append(f"Perubahan hanya terjadi pada {letak} dari {uk_a[1]} baris, karena pesan disisipkan berurutan mulai dari piksel pertama di kiri atas.")
-                if mse and 10 * math.log10(255 * 255 / mse) >= 40:
-                    kesimpulan.append("Nilai PSNR di atas 40 dB umumnya berarti perbedaan kedua gambar tidak dapat dilihat mata.")
 
                 # peta perubahan: letak perubahan pada gambar + potongan yang diperbesar
                 peta = buat_peta(gabung, kotak)
@@ -766,7 +740,6 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
             ringkasan.append({"label": "Sampel yang berubah", "nilai": angka(rendah_beda), "ket": f"dari {angka(jumlah)} sampel"})
             ringkasan.append({"label": "Persentase berubah", "nilai": f"{rendah_beda / jumlah * 100:.4f}%".replace(".", ","), "ket": "dari seluruh sampel"})
             ringkasan.append({"label": "Perubahan terbesar", "nilai": "1 tingkat" if hanya_lsb else "lebih dari 1", "ket": f"dari {angka(2 ** (sw * 8))} tingkat"})
-            kesimpulan.append("Durasi, sample rate, dan jumlah kanal tidak berubah. Penyisipan pesan tidak menambah atau mengurangi sampel.")
             kesimpulan.append(f"Hanya {angka(rendah_beda)} dari {angka(jumlah)} sampel yang berubah.")
             if hanya_lsb and rendah_beda:
                 kesimpulan.append("Setiap sampel yang berubah hanya bergeser 1 tingkat. Ini menunjukkan bahwa yang diubah hanya bit terakhir (LSB), dan perubahan sekecil itu tidak terdengar.")
@@ -791,7 +764,6 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
             else:
                 kesimpulan.append(f"Seluruh {angka(len(data_a))} byte isi asli tidak berubah sama sekali.")
             kesimpulan.append(f"Ada {angka(len(tambahan))} byte data yang ditambahkan setelah akhir berkas asli. Inilah tempat pesan disimpan pada metode sisip akhir berkas.")
-            kesimpulan.append("Karena isi aslinya utuh, berkas tetap bisa dibuka seperti biasa. Kelemahannya, ukuran berkas bertambah, sehingga perubahan lebih mudah diketahui daripada metode LSB.")
         elif not (kat_a == "audio-wav" and kat_b == "audio-wav"):
             n = min(len(data_a), len(data_b))
             beda = sum(1 for x, y in zip(data_a, data_b) if x != y)
@@ -800,7 +772,7 @@ def bandingkan(data_a, nama_a, data_b, nama_b, gambar_b=None):
                 ringkasan.append({"label": "Selisih ukuran", "nilai": ukuran_teks(abs(selisih)), "ket": "panjang berkas berbeda"})
             kesimpulan.append("Kedua berkas berbeda di banyak tempat dan bukan hanya di bagian akhir, jadi kemungkinan keduanya bukan pasangan asli dan hasil.")
 
-    return {"properti": prop, "ringkasan": ringkasan, "kesimpulan": kesimpulan, "peta": peta,
+    return {"properti": prop, "ringkasan": ringkasan, "kesimpulan": kesimpulan[:2], "peta": peta,
             "identik": identik}
 
 
@@ -831,7 +803,7 @@ def gambar_dari_selisih(data_a):
     try:
         f = request.form
         ukuran = (int(f["lebar"]), int(f["tinggi"]))
-        hasil = {"format": f["format"][:20], "mode": f["mode"][:20], "panjang": int(f["panjang_hasil"]),
+        hasil = {"format": f["format"][:20], "panjang": int(f["panjang_hasil"]),
                  "resolusi": ukuran, "img": None}
         if ukuran == gambar_a.size:
             mode = "RGBA" if f["kanal"] == "4" else "RGB"
@@ -923,7 +895,7 @@ def api_piksel():
     if nama is None:
         return jsonify({"error": "Belum ada berkas yang dipilih."}), 400
     try:
-        img, info = buka_gambar(data)
+        img, _ = buka_gambar(data)
         keluar = io.BytesIO()
         img.save(keluar, "PNG")
     except Exception:
@@ -932,7 +904,6 @@ def api_piksel():
         return jsonify({"error": "Gambar ini terlalu besar untuk dibandingkan. Gunakan gambar dengan resolusi lebih kecil."}), 413
     jawab = Response(keluar.getvalue(), mimetype="image/png")
     jawab.headers["X-Format"] = kenali_jenis(nama, data)[1]
-    jawab.headers["X-Mode"] = info["mode"]
     return jawab
 
 
@@ -1147,7 +1118,6 @@ HALAMAN = r'''<!DOCTYPE html>
   .peta { margin-top: 16px; }
   .peta-dua { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
   .peta-dua.lebar { grid-template-columns: minmax(0, 1fr); }
-  .peta-dua.lebar img { image-rendering: auto; }
   .peta figure { margin: 0; }
   .peta img { max-width: 100%; border: 1px solid var(--garis); border-radius: 10px; display: block; image-rendering: pixelated; }
   .peta figcaption { margin-top: 6px; }
@@ -1797,7 +1767,7 @@ HALAMAN = r'''<!DOCTYPE html>
         x[ke + i] = m[dari + i] + t;
       }
     }
-    return { lebar, tinggi, kanal, piksel: x, format: "PNG", mode: kanal === 4 ? "RGBA" : "RGB" };
+    return { lebar, tinggi, kanal, piksel: x, format: "PNG" };
   }
 
   async function ambilPiksel(file) {
@@ -1808,7 +1778,7 @@ HALAMAN = r'''<!DOCTYPE html>
     if (!r.ok) throw new Error(await bacaGalat(r));
     const g = await uraiPng(await r.blob());
     if (!g) throw new Error("Gambar tidak bisa dibandingkan.");
-    g.format = r.headers.get("X-Format"); g.mode = r.headers.get("X-Mode");
+    g.format = r.headers.get("X-Format");
     return g;
   }
 
@@ -1825,7 +1795,7 @@ HALAMAN = r'''<!DOCTYPE html>
   async function isiSelisihGambar(fd, a, b) {
     const ga = await ambilPiksel(a), gb = await ambilPiksel(b);
     fd.append("nama_hasil", b.name); fd.append("panjang_hasil", b.size);
-    fd.append("format", gb.format); fd.append("mode", gb.mode);
+    fd.append("format", gb.format);
     fd.append("lebar", gb.lebar); fd.append("tinggi", gb.tinggi);
     if (ga.lebar !== gb.lebar || ga.tinggi !== gb.tinggi) return;   // resolusi beda, piksel tidak dibandingkan
     const kanal = Math.max(ga.kanal, gb.kanal);
