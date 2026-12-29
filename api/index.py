@@ -1020,6 +1020,11 @@ HALAMAN = r'''<!DOCTYPE html>
   .pratinjau .media { display: flex; align-items: center; justify-content: center; background: #fff; min-height: 90px; padding: 10px; }
   .pratinjau img, .pratinjau video { max-width: 100%; max-height: 260px; border-radius: 10px; display: block; }
   .pratinjau audio { width: 100%; }
+  .isi-pdf { width: 100%; height: 380px; border: 0; border-radius: 10px; background: #fff; }
+  .isi-teks {
+    width: 100%; max-height: 260px; overflow: auto; padding: 4px 6px; text-align: left; align-self: flex-start;
+    white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9em;
+  }
   .ikon-file {
     width: 78px; height: 96px; border-radius: 10px; background: var(--pink-muda); border: 2px solid var(--garis);
     display: flex; align-items: flex-end; justify-content: center; padding-bottom: 12px;
@@ -1303,6 +1308,35 @@ HALAMAN = r'''<!DOCTYPE html>
   }
 
   // ---------- pratinjau berkas ----------
+  function berkasTeks(file) {
+    return (file.type || "").startsWith("text/")
+      || ["txt", "md", "csv", "json", "xml", "html", "css", "js", "py", "java", "c", "cpp", "php", "sql", "log"].includes(ekstensi(file.name));
+  }
+
+  // Mengambil teks dari DOCX. DOCX adalah ZIP, dan isi tulisannya ada di word/document.xml.
+  async function teksDocx(file) {
+    const u = new Uint8Array(await file.arrayBuffer()), dv = new DataView(u.buffer);
+    let p = u.length - 22;
+    while (p >= 0 && dv.getUint32(p, true) !== 0x06054b50) p--;      // daftar isi ZIP dicari dari belakang
+    if (p < 0) return "";
+    const jumlah = dv.getUint16(p + 10, true);
+    p = dv.getUint32(p + 16, true);
+    for (let i = 0; i < jumlah; i++) {
+      const cara = dv.getUint16(p + 10, true), ukuran = dv.getUint32(p + 20, true);
+      const nNama = dv.getUint16(p + 28, true), letak = dv.getUint32(p + 42, true);
+      if (new TextDecoder().decode(u.subarray(p + 46, p + 46 + nNama)) === "word/document.xml") {
+        const mulai = letak + 30 + dv.getUint16(letak + 26, true) + dv.getUint16(letak + 28, true);
+        const isi = new Blob([u.subarray(mulai, mulai + ukuran)]);
+        const xml = await (cara === 8 ? new Response(isi.stream().pipeThrough(new DecompressionStream("deflate-raw"))) : isi).text();
+        const dok = new DOMParser().parseFromString(xml, "application/xml");
+        return Array.from(dok.getElementsByTagName("w:p"),
+          (par) => Array.from(par.getElementsByTagName("w:t"), (t) => t.textContent).join("")).join("\n");
+      }
+      p += 46 + nNama + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+    }
+    return "";
+  }
+
   // Mengisi sebuah wadah .pratinjau dengan tampilan berkas dan keterangannya.
   function isiPratinjau(wadah, file) {
     if (wadah._url) { URL.revokeObjectURL(wadah._url); wadah._url = null; }
@@ -1357,8 +1391,22 @@ HALAMAN = r'''<!DOCTYPE html>
       a.onerror = gagal;
       a.src = url;
       media.appendChild(a);
+    } else if (ekstensi(file.name) === "pdf" && navigator.pdfViewerEnabled !== false) {
+      URL.revokeObjectURL(url);
+      wadah._url = URL.createObjectURL(new Blob([file], { type: "application/pdf" }));
+      const f = buat("iframe", "isi-pdf");
+      f.title = "Pratinjau " + file.name;
+      f.src = wadah._url + "#toolbar=0&navpanes=0&view=Fit";
+      media.appendChild(f);
     } else {
       gagal();
+      // Kalau isinya bisa dibaca sebagai teks, ikon diganti dengan potongan isinya.
+      const baca = ekstensi(file.name) === "docx" ? teksDocx(file) : berkasTeks(file) ? file.slice(0, 8000).text() : null;
+      if (baca) baca.then((t) => {
+        if (!t.trim()) return;
+        media.textContent = "";
+        media.appendChild(buat("div", "isi-teks", t.length > 3000 ? t.slice(0, 3000) + "…" : t));
+      }).catch(() => { /* ikon tetap dipakai */ });
     }
 
     wadah.appendChild(media);
