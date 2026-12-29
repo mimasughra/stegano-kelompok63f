@@ -1223,7 +1223,7 @@ HALAMAN = r'''<!DOCTYPE html>
     </div>
   </section>
 
-  <details class="metode" open>
+  <details class="metode">
     <summary>Jenis berkas yang didukung dan metode yang dipakai</summary>
     <div class="gulung">
       <table>
